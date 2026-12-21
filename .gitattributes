@@ -6,3 +6,5 @@ LICENSE -text
 licenses/* -text
 # The font as it was given, which GoDraw has a modified version of.
 font-sources/* -text
+# The certificates of the tests too.
+tests/certificates/* -text

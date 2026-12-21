@@ -13,13 +13,22 @@ os.environ["QT_QPA_FONTDIR"] = os.path.join(os.environ["SystemRoot"], "Fonts")
 
 import pytest
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import QApplication
 
-from godraw import days, floating_window, strings
+from fake_github import FakeGitHub
+from godraw import days, floating_window, strings, updates
 from godraw.floating_window import FloatingWindow
 from godraw.strings import STRINGS
 from godraw.theme import use_dark
+
+# Nothing opens the browser of the user.
+QDesktopServices.openUrl = guard.Blocked("openUrl", "open a page in the browser")
+# And no installer goes where a GoDraw of the user would put one: a test
+# that downloads says where to. The real answer is still there for a test.
+_blocked = guard.Blocked("default_folder", "download among the temporary files of the user")
+_blocked.real = updates.default_folder
+updates.default_folder = _blocked
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +88,16 @@ def no_animations():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(floating_window, "wants_animations", lambda: False)
         yield
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Stands for GitHub until the test ends, see fake_github."""
+    fake = FakeGitHub()
+    for name, value in fake.environment.items():
+        monkeypatch.setenv(name, value)
+    yield fake
+    fake.close()
 
 
 @pytest.fixture

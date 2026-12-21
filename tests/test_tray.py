@@ -1,8 +1,15 @@
 import pytest
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from registry import FakeRegistry
+from sessions import Clock
 
+from godraw import strings
+from godraw.autostart import RUN_KEY, Autostart
+from godraw.backup import Backups
 from godraw.main_window import MainWindow
+from godraw.records import RecordStore
+from godraw.session import Session
 from godraw.settings import Settings
 from godraw.strings import STRINGS
 from godraw.tray import Tray
@@ -147,3 +154,64 @@ def test_menu_shows_the_focus_mode_that_was_changed_elsewhere(tray, settings):
         assert focus.isChecked() == expected
     # Opening the menu changes nothing.
     assert changes == [True, False]
+
+
+# What it tells the user, which is not shown offscreen.
+
+
+@pytest.fixture
+def told(tray, monkeypatch):
+    """The messages that it would show."""
+    messages = []
+    monkeypatch.setattr(tray, "showMessage", lambda *message: messages.append(message))
+    return messages
+
+
+@pytest.mark.parametrize(
+    "language, text",
+    [
+        ("zh_CN", "有新版本 1.3.0，详情见“通用”页"),
+        ("en", "Version 1.3.0 is available. See the General page"),
+        ("ja", "新しいバージョン 1.3.0 があります。詳しくは「一般」ページをご覧ください"),
+    ],
+)
+def test_newer_version_is_told_in_a_message(tray, told, use_language, language, text):
+    use_language(language)
+    tray.tell_update("1.3.0")
+    assert told == [(STRINGS["app.name"], text, QSystemTrayIcon.MessageIcon.Information)]
+    assert text == strings.load(language)["tray.update"].format(version="1.3.0")
+
+
+def test_click_on_a_message_opens_the_page_that_says_more(
+    app, window, settings, tmp_path
+):
+    # Both the newer version and a copy that failed are on that page.
+    store = RecordStore(tmp_path / "records.db")
+    main_window = MainWindow(
+        settings,
+        lambda limit: [],
+        None,
+        Autostart("GoDraw.exe", FakeRegistry({RUN_KEY: {}})),
+        backups=Backups(Session(store, Clock()), settings, tmp_path),
+    )
+    tray = Tray(window, main_window, settings)
+    try:
+        assert not main_window.isVisible()
+        assert main_window.pages.currentWidget() is main_window.records
+        tray.messageClicked.emit()
+        assert main_window.isVisible()
+        assert main_window.pages.currentWidget() is main_window.general
+        assert main_window.navigation.current == "general"
+    finally:
+        tray.hide()
+        main_window.close()
+        main_window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        store.close()
+
+
+def test_click_on_a_message_opens_a_main_window_without_that_page(tray, main_window):
+    main_window.showMinimized()
+    tray.messageClicked.emit()
+    assert main_window.isVisible() and not main_window.isMinimized()
+    assert main_window.pages.currentWidget() is main_window.records

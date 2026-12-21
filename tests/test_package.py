@@ -9,6 +9,7 @@ installed, which the user agreed to.
 """
 
 import ctypes
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -27,9 +28,11 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
-from godraw import autostart, running, strings
+from fake_github import Answer, release
+from godraw import autostart, running, strings, updates
 from godraw.file_lock import FileLock
 from godraw.uninstall import find_uninstaller
+from godraw.updates import LATEST, installer_url
 
 PROJECT = Path(__file__).resolve().parents[1]
 SOURCE = PROJECT / "src" / "godraw"
@@ -67,6 +70,18 @@ LEFT_OUT = (
 @pytest.fixture
 def folder():
     return Path(PACKAGE) / "dist" / "GoDraw"
+
+
+@pytest.fixture(autouse=True)
+def temporary(tmp_path, monkeypatch):
+    """Give everything that these tests start temporary files of the tests.
+    An installed GoDraw removes the installers of before from them, which
+    must never be those of a GoDraw of the user."""
+    folder = tmp_path / "temporary files"
+    folder.mkdir()
+    for name in ("TEMP", "TMP"):
+        monkeypatch.setenv(name, str(folder))
+    return folder
 
 
 def test_folder_has_every_file_that_godraw_reads(folder):
@@ -185,6 +200,7 @@ def test_program_starts_and_opens_again(folder, tmp_path):
         str(folder / "GoDraw.exe"),
         str(root),
     ]
+    assert tmp_path in Path(os.environ["TEMP"]).parents
     result = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=60)
     assert result.returncode == 0, result.stderr
     assert not started_with_windows()
@@ -231,7 +247,14 @@ def setup(tmp_path_factory):
         "Mutex": mutex,
         "RunKey": TEST_RUN_KEY,
         "RunName": "GoDraw Test",
+        # Instead of the Start menu of the user.
+        "Programs": str(into / "shortcuts"),
+        # Instead of where a GoDraw of the user is: an installer that is not
+        # told where to install, and finds no earlier installation, would
+        # install there.
+        "DefaultDir": str(into / "default"),
     }
+    real = real_install()
     result = subprocess.run(
         build.iscc_command(Path(PACKAGE), defines, into), capture_output=True, text=True
     )
@@ -240,24 +263,118 @@ def setup(tmp_path_factory):
     # its records there instead of with the real ones.
     home = tmp_path_factory.mktemp("home")
     exe = into / f"GoDraw-Setup-{build.version()}.exe"
-    yield SimpleNamespace(exe=exe, mutex=mutex, home=home)
+    yield SimpleNamespace(
+        exe=exe,
+        mutex=mutex,
+        home=home,
+        shortcuts=into / "shortcuts",
+        default=into / "default",
+        defines=defines,
+    )
+    # An installer that still runs, after a test that failed, is stopped
+    # before Windows forgets where the tests installed GoDraw.
+    left = running_from(exe)
+    stop(left)
     # What a test that failed left behind.
     for key in (UNINSTALL, TEST_KEY):
         subprocess.run(["reg", "delete", rf"HKCU\{key}", "/f"], capture_output=True)
+    assert not left, "an installer of the tests still ran"
+    assert real_install() == real, "the GoDraw of the user was changed"
     assert not (home / "GoDraw").exists()
+
+
+def real_install():
+    """Return the name, the size and the time of each file where a GoDraw of
+    the user is installed, which is only read: where Windows has the folder,
+    whatever LOCALAPPDATA says here."""
+    path = ctypes.create_unicode_buffer(260)
+    # CSIDL_LOCAL_APPDATA
+    assert ctypes.windll.shell32.SHGetFolderPathW(None, 0x1C, None, 0, path) == 0
+    folder = Path(path.value) / "GoDraw" / "app"
+    return sorted(
+        (str(file.relative_to(folder)), file.stat().st_size, file.stat().st_mtime_ns)
+        for file in folder.rglob("*")
+    )
+
+
+def running_from(exe):
+    """Return the IDs of the processes that run from exactly this file of
+    the tests."""
+    exe = Path(exe)
+    assert not any(part.lower() == "godraw" for part in exe.parts[:-1]), exe
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    library.OpenProcess.restype = wintypes.HANDLE
+    library.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    library.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    library.CloseHandle.argtypes = [wintypes.HANDLE]
+    ids = (wintypes.DWORD * 8192)()
+    used = wintypes.DWORD()
+    assert ctypes.WinDLL("psapi").EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(used))
+    found = []
+    for process in ids[: used.value // ctypes.sizeof(wintypes.DWORD)]:
+        # PROCESS_QUERY_LIMITED_INFORMATION
+        handle = library.OpenProcess(0x1000, False, process)
+        if not handle:
+            continue
+        name = ctypes.create_unicode_buffer(2048)
+        size = wintypes.DWORD(len(name))
+        if library.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            # Paths are equal in other letters, too.
+            if Path(name.value) == exe:
+                found.append(process)
+        library.CloseHandle(handle)
+    return found
+
+
+def stop(processes):
+    """Stop these processes of the tests, and what they started."""
+    assert len(processes) <= 3, processes
+    for process in processes:
+        subprocess.run(["taskkill", "/PID", str(process), "/T", "/F"], capture_output=True)
+
+
+def environment(setup, **more):
+    """Return the environment of what the tests start: its records and its
+    temporary files are those of the tests."""
+    started = dict(os.environ, LOCALAPPDATA=str(setup.home), **more)
+    for name in ("LOCALAPPDATA", "TEMP", "TMP"):
+        assert setup.home.parent in Path(started[name]).parents, name
+    return started
 
 
 def hidden(setup, *command):
     """Run it on a hidden desktop, where nobody sees a window that it might
     show, and return its exit code."""
     command = [sys.executable, str(HIDDEN), *map(str, command)]
-    environment = dict(os.environ, LOCALAPPDATA=str(setup.home))
-    return subprocess.run(command, capture_output=True, timeout=60, env=environment).returncode
+    return subprocess.run(
+        command, capture_output=True, timeout=60, env=environment(setup)
+    ).returncode
 
 
-def install(setup, folder, *options):
-    # Without shortcuts, which would be in the real Start menu.
-    options = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=", *options
+def test_what_the_tests_start_has_temporary_files_of_the_tests(setup, temporary, tmp_path):
+    # Also on the hidden desktop, where the installers and GoDraw run.
+    assert tmp_path in temporary.parents
+    script = (
+        "import os, sys, tempfile; "
+        "folders = {tempfile.gettempdir(), os.environ['TEMP'], os.environ['TMP']}; "
+        "sys.exit(folders != {sys.argv[1]})"
+    )
+    assert hidden(setup, sys.executable, "-c", script, temporary) == 0
+    assert hidden(setup, sys.executable, "-c", script, tmp_path) == 1
+
+
+def install(setup, folder, *options, tasks=""):
+    """Install it without shortcuts, or with these, or with those of the
+    last time if None. None is ever on the desktop of the user."""
+    assert not tasks or tasks == "startmenu"
+    options = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", *options
+    if tasks is not None:
+        options += (f"/TASKS={tasks}",)
     return hidden(setup, setup.exe, *options, f"/DIR={folder}")
 
 
@@ -327,11 +444,14 @@ def test_update_and_uninstall_leave_the_records(setup, tmp_path, place):
 def test_installer_and_uninstaller_wait_until_godraw_has_quit(setup, tmp_path):
     folder = tmp_path / "app"
     handle = running.mark_running(setup.mutex)
+    start = time.monotonic()
     try:
         assert install(setup, folder) != 0
         assert not (folder / "GoDraw.exe").exists()
     finally:
         kernel32.CloseHandle(handle)
+    # At once: only for a GoDraw that updates itself, it waits first.
+    assert time.monotonic() - start < 10
     assert install(setup, folder) == 0
     handle = running.mark_running(setup.mutex)
     try:
@@ -428,23 +548,26 @@ def taken_from_the_bin(folder):
     return taken
 
 
-def answer(setup, folder, tmp_path, answers, *options):
-    """Uninstall it while somebody answers, and return what was asked, and
-    whether it was uninstalled."""
+def answer(setup, folder, tmp_path, answers, *options, program=None):
+    """Uninstall it while somebody answers, or run this other program of
+    Inno Setup, and return what was asked, and whether it did its work."""
     log = tmp_path / f"uninstall-{uuid.uuid4()}.log"
     probe = Path(__file__).with_name("uninstall_probe.py")
     command = [sys.executable, str(HIDDEN), sys.executable, str(probe), str(log)]
-    command += [answers, str(folder / "unins000.exe"), f"/LOG={log}", *options]
-    environment = dict(os.environ, LOCALAPPDATA=str(setup.home), PYTHONIOENCODING="utf-8")
+    command += [answers, str(program or folder / "unins000.exe"), f"/LOG={log}", *options]
     result = subprocess.run(
-        command, capture_output=True, encoding="utf-8", timeout=60, env=environment
+        command,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+        env=environment(setup, PYTHONIOENCODING="utf-8"),
     )
     assert result.returncode == 0, result.stderr
     *boxes, left = result.stdout.splitlines()
     assert left == "answers left 0", result.stdout
     text = log.read_text(encoding="utf-8", errors="replace")
     asked = [eval(box.removeprefix("box ")) for box in boxes]
-    return asked, "Uninstallation process succeeded." in text
+    return asked, "stallation process succeeded." in text
 
 
 @pytest.mark.parametrize("options", [[], ["/records=keep"]])
@@ -602,11 +725,11 @@ def test_installed_godraw_uninstalls_itself(setup, tmp_path, records, answer):
     command += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     command += [str(folder / "GoDraw.exe"), str(records / "records.db"), answer]
     command += [texts[name] for name in (*names, "general.uninstall_discard")]
-    environment = dict(os.environ, LOCALAPPDATA=str(setup.home))
+    started = environment(setup)
     # Its windows are real.
-    environment.pop("QT_QPA_PLATFORM")
+    started.pop("QT_QPA_PLATFORM")
     result = subprocess.run(
-        command, capture_output=True, encoding="utf-8", timeout=60, env=environment
+        command, capture_output=True, encoding="utf-8", timeout=60, env=started
     )
     assert result.returncode == 0, result.stdout + result.stderr
     ended, box = result.stdout.splitlines()
@@ -616,3 +739,243 @@ def test_installed_godraw_uninstalls_itself(setup, tmp_path, records, answer):
     kept, gone = (files(records), discarded) if answer == "keep" else (discarded, {})
     assert {"records.db", *list(RECORDS)[1:]} <= kept.keys() and gone == {}
     assert records.exists() == (answer == "keep")
+
+
+def test_installed_godraw_asks_github_for_a_newer_release(
+    setup, tmp_path, records, github
+):
+    # What was built really reaches a site with a certificate, and checks
+    # it: Qt was built without what it would need for that (build.py).
+    folder = tmp_path / "app"
+    assert install(setup, folder, "/LANG=en") == 0
+    # One that it can open.
+    (records / "records.db").unlink()
+    with open(records / "settings.ini", "ab") as file:
+        file.write(b"language=en\nstyle=windows\n")
+    github.answers[LATEST] = Answer(body=release("99.0.1"))
+    script = Path(__file__).with_name("check_updates.ps1")
+    texts = strings.load("en")
+    names = "page.general", "general.update", "general.update_check"
+    expected = texts["general.update_newer"].format(version="99.0.1")
+    command = [sys.executable, str(HIDDEN), "powershell", "-NoProfile"]
+    command += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    command += [str(folder / "GoDraw.exe"), str(records / "records.db")]
+    command += [*(texts[name] for name in names), expected]
+    # With the GitHub of the tests, which the fixture put there.
+    started = environment(setup)
+    assert started["HTTPS_PROXY"] == github.environment["HTTPS_PROXY"]
+    # Its windows are real.
+    started.pop("QT_QPA_PLATFORM")
+    try:
+        result = subprocess.run(
+            command, capture_output=True, encoding="utf-8", timeout=60, env=started
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == ["says Version 99.0.1 is available"]
+        (request,) = github.requests
+        assert request.url == LATEST
+        version = load_build().version()
+        assert request.headers["User-Agent"] == f"GoDraw/{version}"
+        # It does not trust a site that Windows does not trust.
+        started.pop("SSL_CERT_FILE")
+        command[-1] = texts["general.update_failed"]
+        result = subprocess.run(
+            command, capture_output=True, encoding="utf-8", timeout=60, env=started
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == ["says Couldn't check for updates"]
+        assert len(github.requests) == 1
+    finally:
+        assert uninstall(setup, folder, tmp_path)
+
+
+def test_installer_of_the_tests_never_installs_where_the_user_has_godraw(setup, tmp_path):
+    # Not even if it is not told where to install, and Windows knows of no
+    # earlier installation: once, such an installer of the tests replaced
+    # files of the GoDraw of the user.
+    script = (PROJECT / "packaging" / "godraw.iss").read_text(encoding="utf-8-sig")
+    assert "\nDefaultDirName={#DefaultDir}\n" in script
+    assert setup.defines["DefaultDir"] == str(setup.default)
+    assert tmp_path.parent in setup.default.parents
+    before = real_install()
+    assert registered() is None and not setup.default.exists()
+    options = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS="
+    try:
+        assert hidden(setup, setup.exe, *options) == 0
+        assert registered() == f"{setup.default}\\"
+        assert (setup.default / "GoDraw.exe").is_file()
+        assert real_install() == before
+    finally:
+        if registered():
+            assert uninstall(setup, Path(registered()), tmp_path)
+    assert not setup.default.exists() and real_install() == before
+
+
+# The installer as a GoDraw runs it to update itself (F26).
+
+
+def update(setup, folder, records):
+    """Run the installer like a GoDraw that updates itself, and return its
+    exit code, and how many GoDraw of the folder ran then, which are
+    stopped."""
+    script = Path(__file__).with_name("update.ps1")
+    command = [sys.executable, str(HIDDEN), "powershell", "-NoProfile"]
+    command += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    command += [str(folder / "GoDraw.exe"), str(records / "records.db")]
+    command += [str(setup.exe), *updates.UPDATE]
+    # It is not told where to install: Windows must know that from before.
+    assert registered() == f"{folder}\\"
+    started = environment(setup)
+    # The windows of the GoDraw that it opens are real.
+    started.pop("QT_QPA_PLATFORM")
+    result = subprocess.run(
+        command, capture_output=True, encoding="utf-8", timeout=60, env=started
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    installer, opened = result.stdout.splitlines()
+    return int(installer.removeprefix("installer ")), int(opened.removeprefix("opened "))
+
+
+def test_update_waits_for_godraw_and_opens_the_new_one(setup, tmp_path, records):
+    folder = tmp_path / "app"
+    assert install(setup, folder, tasks="startmenu") == 0
+    shortcut = setup.shortcuts / "GoDraw Test.lnk"
+    assert shortcut.is_file()
+    # The user removed it.
+    shortcut.unlink()
+    # A file of the older version, which the new one does not have.
+    old = folder / "_internal" / "old.dll"
+    old.write_bytes(b"old")
+    # Records that GoDraw can open.
+    (records / "records.db").unlink()
+    handle = running.mark_running(setup.mutex)
+    # Long after the installer has started.
+    end = threading.Timer(3, kernel32.CloseHandle, [handle])
+    end.start()
+    start = time.monotonic()
+    try:
+        code, opened = update(setup, folder, records)
+        assert time.monotonic() - start > 2.5
+        assert code == 0 and not old.exists()
+        assert (folder / "GoDraw.exe").is_file()
+        # The new one runs, with the records of before.
+        assert opened == 1 and (records / "records.db").is_file()
+        # Which it may have written again by now.
+        assert b"automatic_timing=false" in files(records)["settings.ini"]
+        assert not shortcut.exists()
+        # An installer that the user runs makes those of the last time again.
+        assert install(setup, folder, tasks=None) == 0
+        assert shortcut.is_file()
+    finally:
+        end.join()
+        assert uninstall(setup, folder, tmp_path)
+    assert not shortcut.exists()
+
+
+def test_update_asks_the_user_to_quit_a_godraw_that_does_not_end(
+    setup, tmp_path, records
+):
+    folder = tmp_path / "app"
+    assert install(setup, folder, "/LANG=en") == 0
+    old = folder / "_internal" / "old.dll"
+    old.write_bytes(b"old")
+    # It is not told where to install: Windows must know that from before.
+    assert registered() == f"{folder}\\"
+    handle = running.mark_running(setup.mutex)
+    start = time.monotonic()
+    try:
+        asked, done = answer(
+            setup, folder, tmp_path, CANCEL, *updates.UPDATE, program=setup.exe
+        )
+    finally:
+        kernel32.CloseHandle(handle)
+    # It waits, and then asks like an installer that the user runs, in the
+    # language of the last time.
+    assert time.monotonic() - start > 10
+    (texts,) = asked
+    assert any("GoDraw Test is currently running" in text for text in texts), texts
+    # Nothing was installed, and no GoDraw was opened.
+    assert not done and old.exists()
+    assert files(records) == RECORDS
+    assert uninstall(setup, folder, tmp_path)
+
+
+# The whole update, as the user begins it in an installed GoDraw (F26).
+
+
+def installed_version():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL) as key:
+            return winreg.QueryValueEx(key, "DisplayVersion")[0]
+    except FileNotFoundError:
+        return None
+
+
+def test_installed_godraw_updates_itself(setup, tmp_path, records, github, temporary):
+    # It does not wait for this GoDraw, which has the mutex of a real one, and
+    # not that of the tests. Another test lets it wait.
+    build = load_build()
+    newer = tmp_path / "newer"
+    command = build.iscc_command(Path(PACKAGE), {**setup.defines, "Version": "99.0.1"}, newer)
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    installer = (newer / "GoDraw-Setup-99.0.1.exe").read_bytes()
+    url = installer_url("99.0.1")
+    line = f"{hashlib.sha256(installer).hexdigest()}  GoDraw-Setup-99.0.1.exe\n"
+    github.answers[LATEST] = Answer(body=release("99.0.1"))
+    github.answers[url] = Answer(body=installer)
+    github.answers[url + ".sha256"] = Answer(body=line.encode())
+    folder = tmp_path / "app"
+    assert install(setup, folder, "/LANG=en") == 0
+    assert installed_version() == build.version()
+    # A file of the older version, which the new one does not have.
+    old = folder / "_internal" / "old.dll"
+    old.write_bytes(b"old")
+    # Records that GoDraw can open.
+    (records / "records.db").unlink()
+    with open(records / "settings.ini", "ab") as file:
+        file.write(b"language=en\nstyle=windows\n")
+    script = Path(__file__).with_name("update_itself.ps1")
+    texts = strings.load("en")
+    names = "page.general", "general.update", "general.update_check", "general.update_button"
+    question = texts["general.update_title"].format(version="99.0.1")
+    command = [sys.executable, str(HIDDEN), "powershell", "-NoProfile"]
+    command += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    command += [str(folder / "GoDraw.exe"), str(records / "records.db")]
+    command += [*(texts[name] for name in names), question]
+    # With the GitHub of the tests, and temporary files of the tests, where
+    # GoDraw puts the installer.
+    started = environment(setup)
+    # Its windows are real.
+    started.pop("QT_QPA_PLATFORM")
+    exe = folder / "GoDraw.exe"
+    downloaded = temporary / "GoDraw-update" / "GoDraw-Setup-99.0.1.exe"
+    try:
+        result = subprocess.run(
+            command, capture_output=True, encoding="utf-8", timeout=60, env=started
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        # It saved and ended by itself.
+        assert result.stdout.splitlines() == ["godraw 0"]
+        assert [request.url for request in github.requests] == [LATEST, url + ".sha256", url]
+        assert downloaded.read_bytes() == installer
+        # The installer that it ran installs the new one, and opens it.
+        start = time.monotonic()
+        while time.monotonic() - start < 40:
+            if installed_version() == "99.0.1" and running_from(exe):
+                break
+            time.sleep(0.5)
+        assert installed_version() == "99.0.1" and not old.exists()
+        assert len(running_from(exe)) == 1
+        assert registered() == f"{folder}\\"
+        # With the records of before.
+        assert b"automatic_timing=false" in files(records)["settings.ini"]
+    finally:
+        stop(running_from(exe))
+        # The installer that GoDraw downloaded, if it has not ended: the
+        # uninstaller would wait for it.
+        start = time.monotonic()
+        while running_from(downloaded) and time.monotonic() - start < 10:
+            time.sleep(0.5)
+        stop(running_from(downloaded))
+        assert uninstall(setup, folder, tmp_path)

@@ -41,6 +41,7 @@ from godraw.timer_controller import (
     open_session,
 )
 from godraw.uninstall import find_uninstaller, start_uninstaller
+from godraw.updates import Updates, start_installer
 
 
 def show_error(text: str) -> None:
@@ -185,6 +186,16 @@ def main() -> int:
         uninstalls.append(discards)
         window.exit_requested.emit()
 
+    # Only a GoDraw that was installed can be updated here. Another one
+    # looks for no newer release, and has nothing about one on its page.
+    updates = Updates(settings) if uninstaller else None
+    # The installer of a newer version, once it is there to be run.
+    installers: list[Path] = []
+
+    def update(version: str, installer: Path) -> None:
+        installers.append(installer)
+        window.exit_requested.emit()
+
     main_window = MainWindow(
         settings,
         session.load_records,
@@ -201,6 +212,7 @@ def main() -> int:
         controller.delete_records,
         session.load_day_parts,
         uninstall if uninstaller else None,
+        updates,
     )
     # The window for choosing a program has its own loop, which would keep
     # the app open. When Windows shuts down, it closes after the records
@@ -225,6 +237,11 @@ def main() -> int:
             STRINGS["tray.backup_failed"],
             Tray.MessageIcon.Warning,
         )
+    if updates:
+        updates.found.connect(tray.tell_update)
+        updates.downloaded.connect(update)
+        # A minute from now, and then again and again.
+        updates.start()
     popup = ReminderWindow()
     popup.dismissed.connect(session.reminder.dismiss)
 
@@ -322,13 +339,19 @@ def main() -> int:
     if shutting_down:
         return code
     if error:
-        # Nothing is uninstalled then, so that the user can look at it.
+        # Nothing is uninstalled or installed then, so that the user can
+        # look at it.
         show_error(error)
     elif uninstalls:
         try:
             start_uninstaller(uninstaller, uninstalls[0])
         except OSError:
             show_error(STRINGS["error.cannot_uninstall"])
+    elif installers:
+        try:
+            start_installer(installers[0])
+        except OSError:
+            show_error(STRINGS["error.cannot_update"])
     return code
 
 

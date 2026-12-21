@@ -29,6 +29,16 @@
 #ifndef RunName
   #define RunName "GoDraw"
 #endif
+; Where the shortcut in the Start menu goes.
+#ifndef Programs
+  #define Programs "{autoprograms}"
+#endif
+; Where GoDraw is installed unless the user chooses another folder, or it was
+; installed before. The tests give a folder of their own: whatever goes wrong
+; there, their installer never reaches a GoDraw of the user.
+#ifndef DefaultDir
+  #define DefaultDir "{localappdata}\GoDraw\app"
+#endif
 
 [Setup]
 AppId={#AppId}
@@ -41,7 +51,7 @@ AppPublisherURL=https://github.com/abandon-etc/GoDraw
 PrivilegesRequired=lowest
 ; Beside the records, which are always in %LOCALAPPDATA%\GoDraw. The user
 ; can choose another folder; an update uses the one of before.
-DefaultDirName={localappdata}\GoDraw\app
+DefaultDirName={#DefaultDir}
 DisableDirPage=no
 UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
@@ -108,11 +118,14 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#Name}"; Filename: "{app}\GoDraw.exe"; AppUserModelID: "GoDraw"; Tasks: startmenu
-Name: "{autodesktop}\{#Name}"; Filename: "{app}\GoDraw.exe"; AppUserModelID: "GoDraw"; Tasks: desktop
+; Not when GoDraw updates itself: the user may have removed them since.
+Name: "{#Programs}\{#Name}"; Filename: "{app}\GoDraw.exe"; AppUserModelID: "GoDraw"; Tasks: startmenu; Check: not Updating
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\GoDraw.exe"; AppUserModelID: "GoDraw"; Tasks: desktop; Check: not Updating
 
 [Run]
 Filename: "{app}\GoDraw.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+; A GoDraw that updates itself is opened again.
+Filename: "{app}\GoDraw.exe"; Flags: nowait; Check: Updating
 
 [Code]
 var
@@ -121,19 +134,39 @@ var
   Records: String;
   RecycleFailed: Boolean;
 
-function InitializeUninstall: Boolean;
+// GoDraw starts this just before it ends. If it does not end within 10
+// seconds, the user is asked to quit it, like without this.
+procedure WaitForGoDraw;
 var
   Tries: Integer;
 begin
-  Records := ExpandConstant('{param:records}');
-  // GoDraw starts this just before it ends. If it does not end within 10
-  // seconds, the user is asked to quit it, like without this.
   Tries := 0;
-  while (Records <> '') and CheckForMutexes('{#Mutex}') and (Tries < 100) do
+  while CheckForMutexes('{#Mutex}') and (Tries < 100) do
   begin
     Sleep(100);
     Tries := Tries + 1;
   end;
+end;
+
+// Whether a GoDraw runs this to update itself (godraw/updates.py). Nothing
+// is asked then.
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update}') <> '';
+end;
+
+function InitializeSetup: Boolean;
+begin
+  if Updating then
+    WaitForGoDraw;
+  Result := True;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Records := ExpandConstant('{param:records}');
+  if Records <> '' then
+    WaitForGoDraw;
   Result := True;
 end;
 

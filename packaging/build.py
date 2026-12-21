@@ -5,11 +5,13 @@ Usage: python -B packaging/build.py <out folder>
 
 The out folder must not be in the project, so that building never changes
 it. The result is <out>/dist/GoDraw/GoDraw.exe, with its files beside it,
-and <out>/GoDraw-Setup-<version>.exe. The installer needs ISCC of Inno
+and <out>/GoDraw-Setup-<version>.exe with its SHA-256 in a file beside it
+(.sha256). The installer needs ISCC of Inno
 Setup 7, where its installer puts it for the current user, or where
 GODRAW_ISCC says.
 """
 
+import hashlib
 import os
 import shutil
 import struct
@@ -136,6 +138,14 @@ def copy_legal(folder: Path) -> None:
             shutil.copyfile(source, target)
 
 
+def write_checksum(setup: Path) -> None:
+    """Write the SHA-256 of the installer beside it, as sha256sum does, for
+    a release on GitHub (F26)."""
+    digest = hashlib.sha256(setup.read_bytes()).hexdigest()
+    checksum = setup.with_name(setup.name + ".sha256")
+    checksum.write_bytes(f"{digest}  {setup.name}\n".encode())
+
+
 def find_iscc() -> Path:
     """Return where the compiler of Inno Setup is."""
     if "GODRAW_ISCC" in os.environ:
@@ -181,7 +191,11 @@ def main(arguments: list[str]) -> int:
     if code:
         return code
     copy_legal(out / "dist" / "GoDraw")
-    return subprocess.run(iscc_command(out)).returncode
+    code = subprocess.run(iscc_command(out)).returncode
+    if code:
+        return code
+    write_checksum(out / f"GoDraw-Setup-{version()}.exe")
+    return 0
 
 
 if __name__ == "__main__":

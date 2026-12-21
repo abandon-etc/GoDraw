@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import os
 import runpy
 import sqlite3
@@ -8,20 +9,23 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+import godraw
 import pytest
+from fake_github import Answer, Raw, release
 from guard import GUARD
 from helpers import REOPEN
 from PySide6.QtCore import QLocale, QSettings
 from sessions import disk, total
 from settings_files import programs_after_restart, programs_content
 
-from godraw import file_dialog, strings, uninstall
+from godraw import file_dialog, running, strings, uninstall
 from godraw.options import Options, dump_options, load_options
 from godraw.programs import DEFAULT_PROGRAMS
 from godraw.records import RecordStore, Source
 from godraw.records_page import day_text
 from godraw.strings import STRINGS
 from godraw.timer_controller import format_time
+from godraw.updates import LATEST, installer_url
 from godraw.views import format_minutes
 
 # Scripts that start the app must begin with this. So they never read what
@@ -31,8 +35,12 @@ APP = GUARD + """
 import functools
 import os
 import godraw.__main__ as entry
+import godraw.running
 from registry import FakeRegistry
 
+# Not the name that the installer of a real GoDraw looks for: while the
+# tests run, it would refuse to install or to update the GoDraw of the user.
+godraw.running.MUTEX = "GoDraw-running-in-tests"
 entry.is_drawing = lambda programs, idle_seconds: False
 entry.in_front = lambda programs: True
 entry.watch_front = lambda changed: lambda: None
@@ -261,10 +269,15 @@ def run_script(tmp_path):
             assert platform == "windows"
             helper = Path(__file__).with_name("hidden_desktop.py")
             command = [sys.executable, str(helper), *command]
-        # Never use the real records.
+        # Never use the real records, nor the temporary files of the user,
+        # where a GoDraw of the user may have an installer.
+        temporary = tmp_path / "Temp"
+        temporary.mkdir(exist_ok=True)
         environment = dict(
             os.environ,
             LOCALAPPDATA=str(tmp_path),
+            TEMP=str(temporary),
+            TMP=str(temporary),
             QT_QPA_PLATFORM=platform,
             PYTHONIOENCODING="utf-8",
             GODRAW_TESTS_WINDOWS=windows,
@@ -807,8 +820,16 @@ def start_uninstaller(path, discards):
     if FAILS:
         raise FileNotFoundError("gone")
 
+def start_installer(path):
+    store = RecordStore(Path(os.environ["LOCALAPPDATA"], "GoDraw/records.db"))
+    print("installer", path, store.load_unfinished() is not None)
+    store.close()
+    if FAILS:
+        raise FileNotFoundError("gone")
+
 entry.find_uninstaller = lambda executable, frozen: Path("C:/app/unins000.exe")
 entry.start_uninstaller = start_uninstaller
+entry.start_installer = start_installer
 """
 UNINSTALL = FIND_MAIN_WINDOW + (
     "main.open(); page = main.general; main.pages.setCurrentWidget(page); "
@@ -905,6 +926,22 @@ RUNNING = (
     "found = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, {name!r}); "
     "print('running', bool(found)); ctypes.windll.kernel32.CloseHandle(found); "
 )
+
+
+def test_godraw_of_the_tests_does_not_say_that_a_real_one_is_running(run_script, path):
+    # Once, the installer refused to repair the GoDraw of the user while
+    # the tests ran.
+    setup = (
+        "names = []\n"
+        "def mark(mark=entry.mark_running):\n"
+        "    names.append(godraw.running.MUTEX)\n"
+        "    return mark()\n"
+        "entry.mark_running = mark\n"
+    )
+    script = start_with(SCRIPT.format(action="print('marked', names); " + EXIT), setup)
+    lines = run_script(script).splitlines()
+    assert "marked ['GoDraw-running-in-tests']" in lines
+    assert running.MUTEX == "GoDraw-running"
 
 
 def test_godraw_says_that_it_is_running(run_script, path):
@@ -4330,3 +4367,257 @@ def test_look_chosen_on_the_page_changes_everything_at_once(run_script, path):
     assert lines_of(lines, "button") == ["button GoDraw godraw", "button Windows 11 windows"]
     assert "main returned" in lines
     assert saved_settings(path)["style"] == "windows"
+
+
+# Looking for a newer release (F26). The app asks the GitHub of the tests,
+# like it asks the real one. A script gets where that is after the guard,
+# which lets nothing reach a proxy otherwise.
+REMEMBER_UPDATES = """
+class Updates(entry.Updates):
+    def __init__(self, *args):
+        super().__init__(*args)
+        entry.updates = self
+
+entry.Updates = Updates
+os.environ.update(GITHUB)
+"""
+# A minute has passed since the start. Then until it has the answer.
+LOOK_FOR_RELEASE = (
+    "found = getattr(entry, 'updates', None); "
+    "print('looks', found and (found._timer.isActive(), found._timer.interval())); "
+    "found and found._timer.timeout.emit(); end = time.monotonic() + 10\n"
+    "        while found and found.checking and time.monotonic() < end:\n"
+    "            QApplication.processEvents()\n"
+    "            time.sleep(0.01)\n"
+    "        print('found', found and (found.checking, found.version)); "
+)
+SHOW_UPDATE = FIND_MAIN_WINDOW + (
+    "entry.tray.messageClicked.emit(); QApplication.processEvents(); "
+    "page = main.general; cards = [c.titleLabel.text() for c in page.findChildren("
+    "__import__('godraw.controls').controls.SettingBlock)]; "
+    "print('page', main.isVisible(), main.pages.currentWidget() is page, "
+    "ascii(cards[-3:])); "
+    "print('card', ascii(page.update_card.contentLabel.text()) "
+    "if hasattr(page, 'update_card') else None); "
+)
+
+
+def looking(github, action, installed=True):
+    start = (INSTALLED.replace("FAILS", "False") if installed else "") + REMEMBER_UPDATES
+    start = start.replace("GITHUB", repr(github.environment))
+    return APP + start + SCRIPT.format(action=action).removeprefix(APP)
+
+
+def test_installed_godraw_looks_for_a_newer_release_and_tells_it(
+    run_script, path, github
+):
+    github.answers[LATEST] = Answer(body=release("99.0.1"))
+    action = LOOK_FOR_RELEASE + SHOW_UPDATE + "self.exit_requested.emit()"
+    lines = run_script(looking(github, action)).splitlines()
+    # A minute after the start.
+    assert "looks (True, 60000)" in lines
+    assert "found (False, '99.0.1')" in lines
+    text = "有新版本 99.0.1，详情见“通用”页"
+    assert text == STRINGS["tray.update"].format(version="99.0.1")
+    told = f"told {ascii(STRINGS['app.name'])} {ascii(text)} MessageIcon.Information"
+    assert lines_of(lines, "told") == [told]
+    # A click on that opens the page that has it.
+    cards = ["更新", "自动检查更新", "卸载 GoDraw"]
+    assert f"page True True {ascii(cards)}" in lines
+    assert f"card {ascii('有新版本 99.0.1')}" in lines
+    assert "main returned" in lines
+    # It asked like it asks GitHub, once.
+    (request,) = github.requests
+    assert request.url == LATEST
+    assert request.headers["User-Agent"] == f"GoDraw/{godraw.__version__}"
+    assert saved_settings(path)["update_notified"] == "99.0.1"
+    # The next start does not tell it again.
+    lines = run_script(looking(github, action)).splitlines()
+    assert "found (False, '99.0.1')" in lines and lines_of(lines, "told") == []
+    assert len(github.requests) == 2
+
+
+def test_godraw_that_was_not_installed_looks_for_nothing(run_script, path, github):
+    github.answers[LATEST] = Answer(body=release("99.0.1"))
+    action = LOOK_FOR_RELEASE + SHOW_UPDATE + "self.exit_requested.emit()"
+    lines = run_script(looking(github, action, installed=False)).splitlines()
+    # It cannot be updated here, so its page has nothing about that either.
+    assert "looks None" in lines and "found None" in lines
+    cards = ["开机启动", "一天的开始时间", "自动备份"]
+    assert f"page True True {ascii(cards)}" in lines and "card None" in lines
+    assert lines_of(lines, "told") == [] and "main returned" in lines
+    assert github.requests == []
+    assert "update_notified" not in saved_settings(path)
+
+
+def test_installed_godraw_does_not_look_while_that_is_turned_off(
+    run_script, path, github
+):
+    github.answers[LATEST] = Answer(body=release("99.0.1"))
+    write_settings(path, update_check="false")
+    action = LOOK_FOR_RELEASE + "self.exit_requested.emit()"
+    lines = run_script(looking(github, action)).splitlines()
+    assert "looks (True, 60000)" in lines and "found (False, None)" in lines
+    assert lines_of(lines, "told") == [] and "main returned" in lines
+    assert github.requests == []
+
+
+@pytest.mark.parametrize("answer", [Answer(404), Answer(body=release("0.0.1"))])
+def test_nothing_is_told_if_there_is_nothing_newer_or_no_answer(
+    run_script, path, github, answer
+):
+    # Such as while the repository is private.
+    github.answers[LATEST] = answer
+    action = LOOK_FOR_RELEASE + SHOW_UPDATE + "self.exit_requested.emit()"
+    lines = run_script(looking(github, action)).splitlines()
+    assert "found (False, None)" in lines
+    assert lines_of(lines, "told") == [] and "ERROR" not in "".join(lines)
+    version = STRINGS["general.update_version"].format(version=godraw.__version__)
+    assert f"card {ascii(version)}" in lines
+    assert len(github.requests) == 1 and "main returned" in lines
+    assert "update_notified" not in saved_settings(path)
+
+
+def test_godraw_exits_while_github_does_not_answer(run_script, path, github):
+    github.answers[LATEST] = Raw(hangs=True)
+    action = (
+        "found = entry.updates; found._timer.timeout.emit(); "
+        "print('asks', found.checking); self.exit_requested.emit()"
+    )
+    lines = run_script(looking(github, action)).splitlines()
+    assert "asks True" in lines and "main returned" in lines
+    assert_saved(path)
+
+
+# Updating itself (F26). The installer of the newer version is there, like
+# after the download that the user asked for.
+INSTALLER = Path("C:/installers/GoDraw-Setup-99.0.1.exe")
+DOWNLOADED = f"entry.updates.downloaded.emit('99.0.1', Path({str(INSTALLER)!r})); "
+
+
+def updating(action, fails=False):
+    start = INSTALLED.replace("FAILS", str(fails)) + REMEMBER_UPDATES
+    start = start.replace("GITHUB", "{}")
+    return APP + start + SCRIPT.format(action=action).removeprefix(APP)
+
+
+def test_it_updates_itself_after_the_time_was_saved(run_script, path):
+    # It exits by itself then.
+    lines = run_script(updating(DOWNLOADED)).splitlines()
+    assert lines[-2:] == [f"installer {INSTALLER} True", "main returned"]
+    assert_saved(path)
+
+
+def test_it_does_not_update_itself_if_the_time_was_not_saved(run_script, path):
+    fail = (
+        "def fail(*args): raise OSError('disk problem')\n"
+        "        RecordStore.save_unfinished = fail\n        "
+    )
+    output = run_script(updating(fail + DOWNLOADED))
+    assert "ERROR" in output and "disk problem" in output
+    assert "installer" not in output and "main returned" in output
+
+
+def test_user_is_told_if_the_installer_does_not_start(run_script, path):
+    output = run_script(updating(DOWNLOADED, fails=True))
+    assert f"installer {INSTALLER} True" in output
+    assert f"ERROR {STRINGS['error.cannot_update']}" in output
+    assert STRINGS["error.cannot_update"] == "无法打开安装程序，请打开 GoDraw 后重试"
+    assert_saved(path)
+
+
+def test_it_does_not_update_itself_while_windows_shuts_down(run_script, path):
+    # Which begins after the installer was there.
+    action = (
+        "QApplication.instance().aboutToQuit.connect("
+        "lambda: print('shuts down', send(self, 0x11, 0, 0))); "
+    ) + DOWNLOADED
+    output = run_script(updating(action), "windows", hidden=True)
+    assert output.splitlines()[-2:] == ["shuts down 1", "main returned"]
+    assert "installer" not in output
+    assert_saved(path)
+
+
+def test_it_is_uninstalled_instead_if_the_user_wanted_that_first(run_script, path):
+    action = UNINSTALL.format(discards=False, text=STRINGS["general.uninstall_button"])
+    lines = run_script(updating(action + DOWNLOADED)).splitlines()
+    started = f"uninstaller {Path('C:/app/unins000.exe')} False True"
+    assert lines[-3:] == ["asked", started, "main returned"]
+    assert not lines_of(lines, "installer")
+
+
+def test_installed_godraw_removes_the_installers_of_before(
+    run_script, path, github, tmp_path
+):
+    github.answers[LATEST] = Answer(404)
+    # Where a GoDraw puts them: among the temporary files, which are those
+    # of the tests here.
+    folder = tmp_path / "Temp" / "GoDraw-update"
+    folder.mkdir(parents=True)
+    (folder / "GoDraw-Setup-0.0.1.exe").write_bytes(b"old")
+    action = (
+        "print('still', len(list(Path(os.environ['TEMP'], 'GoDraw-update').iterdir()))); "
+        + LOOK_FOR_RELEASE
+        + "self.exit_requested.emit()"
+    )
+    lines = run_script(looking(github, action)).splitlines()
+    # Not before it first looks.
+    assert "still 1" in lines and "main returned" in lines
+    assert not folder.exists() and (tmp_path / "Temp").is_dir()
+
+
+# The update as the user begins it, on the page. Like the uninstaller, the
+# installer of these tests only says what was saved until it was run.
+UPDATE_NOW = FIND_MAIN_WINDOW + (
+    "main.open_page('general'); page = main.general; "
+    "page.install_update.click(); QApplication.processEvents(); "
+    "box = QApplication.activeModalWidget(); "
+    "from PySide6.QtWidgets import QPushButton; "
+    "confirm, = [b for b in box.findChildren(QPushButton) if b.text() == {text!r}]; "
+    "print('asked'); confirm.click(); "
+    "print('card', ascii(page.update_card.contentLabel.text())); "
+    "end = time.monotonic() + 10\n"
+    "        while entry.updates.downloading and time.monotonic() < end:\n"
+    "            QApplication.processEvents()\n"
+    "            time.sleep(0.01)\n"
+    "        print('failed', page.update_download_failed.isVisible()); "
+)
+RELEASED = b"the installer of the newer version" * 50_000
+
+
+def release_it(github, installer=RELEASED):
+    """Let the GitHub of the tests have version 99.0.1, with this as its
+    installer, and return where a GoDraw downloads that from."""
+    url = installer_url("99.0.1")
+    line = f"{hashlib.sha256(RELEASED).hexdigest()}  GoDraw-Setup-99.0.1.exe\n"
+    github.answers[LATEST] = Answer(body=release("99.0.1"))
+    github.answers[url] = Answer(body=installer)
+    github.answers[url + ".sha256"] = Answer(body=line.encode())
+    return url
+
+
+def test_installed_godraw_updates_itself_when_the_user_asks(
+    run_script, path, github, tmp_path
+):
+    url = release_it(github)
+    action = LOOK_FOR_RELEASE + UPDATE_NOW.format(text=STRINGS["general.update_button"])
+    lines = run_script(looking(github, action)).splitlines()
+    assert "asked" in lines and f"card {ascii('下载中')}" in lines
+    # It exits by itself, and runs what it downloaded and checked.
+    installer = tmp_path / "Temp" / "GoDraw-update" / "GoDraw-Setup-99.0.1.exe"
+    assert lines[-3:] == ["failed False", f"installer {installer} True", "main returned"]
+    assert installer.read_bytes() == RELEASED
+    assert [request.url for request in github.requests] == [LATEST, url + ".sha256", url]
+    assert_saved(path)
+
+
+def test_installed_godraw_goes_on_if_the_download_is_not_what_was_released(
+    run_script, path, github, tmp_path
+):
+    release_it(github, RELEASED + b"!")
+    action = LOOK_FOR_RELEASE + UPDATE_NOW.format(text=STRINGS["general.update_button"])
+    action += "print('still', self.isVisible()); " + TRAY_EXIT
+    lines = run_script(looking(github, action)).splitlines()
+    assert lines[-3:] == ["failed True", "still True", "main returned"]
+    assert not lines_of(lines, "installer")
+    assert list((tmp_path / "Temp" / "GoDraw-update").iterdir()) == []

@@ -73,6 +73,7 @@ from godraw.theme import (
     window_button_colors,
 )
 from godraw.timing_page import TimingPage
+from godraw.updates import Updates
 
 # A placeholder. It may be replaced before the release.
 LOGO = str(files("godraw").joinpath("logo.png"))
@@ -200,6 +201,7 @@ class MainWindow(FramelessWindow):
         delete_all: Callable[[list[Record]], object] | None = None,
         day_parts: Callable[[date], list[Part]] | None = None,
         uninstall: Callable[[bool], object] | None = None,
+        updates: Updates | None = None,
     ):
         super().__init__()
         self._settings = settings
@@ -227,6 +229,7 @@ class MainWindow(FramelessWindow):
         )
         self._autostart, self._backups = autostart, backups
         self._uninstall = uninstall
+        self._updates = updates
         # One window of Windows for all pages, so that only one is open at a
         # time. It can be closed before the app exits.
         self.file_dialog = FileDialog()
@@ -321,7 +324,12 @@ class MainWindow(FramelessWindow):
         self.general = None
         if self._autostart and self._backups:
             self.general = GeneralPage(
-                self._autostart, self._backups, dialog, self._settings, self._uninstall
+                self._autostart,
+                self._backups,
+                dialog,
+                self._settings,
+                self._uninstall,
+                self._updates,
             )
         # The first one is shown at once, and reads what it shows.
         self.pages.addWidget(getattr(self, shown))
@@ -428,6 +436,14 @@ class MainWindow(FramelessWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def open_page(self, name: str) -> None:
+        """Open the window with this page, or as it is if it has no such
+        page."""
+        if name in self._buttons:
+            # Like the user does.
+            self._buttons[name].click()
+        self.open()
 
     def _update_used(self) -> None:
         window = QApplication.activeWindow()

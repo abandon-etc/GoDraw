@@ -40,6 +40,8 @@ class Tray(QSystemTrayIcon):
         self._menu.aboutToShow.connect(self._update_menu)
         self.setContextMenu(self._menu)
         self.activated.connect(self._click)
+        # Everything that it tells in a message is on that page.
+        self.messageClicked.connect(lambda: main_window.open_page("general"))
 
     def retranslate(self) -> None:
         """Write the texts again, in the language that they are in now."""
@@ -53,6 +55,11 @@ class Tray(QSystemTrayIcon):
         self._state = automatic, save_failed
         # Qt only changes it in the taskbar if the text is different.
         self.setToolTip(STRINGS[TOOLTIPS[automatic, save_failed]])
+
+    def tell_update(self, version: str) -> None:
+        """Tell the user that there is this newer version."""
+        text = STRINGS["tray.update"].format(version=version)
+        self.showMessage(STRINGS["app.name"], text, self.MessageIcon.Information)
 
     def _update_menu(self) -> None:
         key = "menu.hide" if self._window.isVisible() else "menu.show"

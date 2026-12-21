@@ -1,4 +1,5 @@
-"""Questions before something is deleted, and messages that are only closed."""
+"""Questions before something is deleted or done, and messages that are only
+closed."""
 
 from collections.abc import Callable
 
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from godraw.buttons import Button
+from godraw.buttons import AccentButton, Button
 from godraw.controls import CHECK_SIZE, LookCheckBox
 from godraw.focus import KeyboardFocus
 from godraw.labels import BodyLabel
@@ -136,9 +137,10 @@ class Question(QDialog):
         self._texts.insertWidget(3, _Choice(check, label))
         return check
 
-    def add_button(self, text: str) -> Button:
-        """Add a button that closes it, after the others."""
-        button = Button(text, self)
+    def add_button(self, text: str, accent: bool = False) -> Button:
+        """Add a button that closes it, after the others. In an accent, it
+        is the most important one."""
+        button = (AccentButton if accent else Button)(text, self)
         button.clicked.connect(self.close)
         self.line.addWidget(button)
         return button
@@ -209,24 +211,31 @@ def ask(
     action: str,
     confirmed: Callable[..., object],
     choice: str = "",
+    deletes: bool = True,
 ) -> None:
-    """Ask before something is deleted. Quick clicks do not answer it.
+    """Ask before something is deleted, or before something else that the
+    user asked for if not deletes. Quick clicks do not answer it.
 
-    With a text for a choice, the box has one that is not checked at first,
-    and confirmed is told whether it was."""
+    The keyboard begins at the button that is safe: the one that cancels
+    before something is deleted, and else the one that does it. With a text
+    for a choice, the box has one that is not checked at first, and
+    confirmed is told whether it was."""
     check: QCheckBox | None = None
     if own():
         box = Question(parent, title, text)
         if choice:
             check = box.add_choice(choice)
-        confirm = box.add_button(action)
-        confirm.set_rules(delete_style(False), delete_style(True))
+        confirm = box.add_button(action, accent=not deletes)
+        if deletes:
+            confirm.set_rules(delete_style(False), delete_style(True))
         cancel = box.add_button(STRINGS["options.cancel"])
-        cancel.setDefault(True)
+        first = cancel if deletes else confirm
+        first.setDefault(True)
         # Qt would begin at the choice.
-        cancel.setFocus()
+        first.setFocus()
     else:
-        box = _box(QMessageBox.Icon.Warning, parent, title, text)
+        icon = QMessageBox.Icon.Warning if deletes else QMessageBox.Icon.Question
+        box = _box(icon, parent, title, text)
         if choice:
             check = QCheckBox(choice)
             box.setCheckBox(check)
@@ -234,7 +243,7 @@ def ask(
         cancel = box.addButton(
             STRINGS["options.cancel"], QMessageBox.ButtonRole.RejectRole
         )
-        box.setDefaultButton(cancel)
+        box.setDefaultButton(cancel if deletes else confirm)
         box.setEscapeButton(cancel)
     for button in (confirm, cancel):
         button.installEventFilter(clicks)

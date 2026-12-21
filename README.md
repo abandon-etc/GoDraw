@@ -43,7 +43,20 @@ programs that you added, your own texts and where its windows are.
 While automatic timing is on, GoDraw looks at which program is in front and
 how long ago the keyboard or the mouse was last used, to tell whether you are
 drawing. It keeps none of this. It never records your keystrokes or the
-titles of windows, and sends nothing over the network.
+titles of windows.
+
+A GoDraw that was installed with the installer looks for updates. A minute
+after it starts, and once a day while it stays open, it asks GitHub
+(api.github.com) for the version of the latest release, and tries again every
+hour if it gets no answer. It sends nothing but its own version, and none of
+your records or settings. As with any website, GitHub sees your IP address.
+You can turn off "Check for updates automatically" on the General page. Then
+GoDraw only asks when you click "Check for updates".
+
+When there is a newer version and you click "Update now", GoDraw downloads its
+installer from GitHub (github.com) and checks it against the checksum of the
+release. Then it saves your timing, exits, installs the new version and opens
+again. It uses the network for nothing else.
 
 ## Build from source
 

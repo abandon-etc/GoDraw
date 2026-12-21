@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtGui import QImage, QImageReader
 
-from godraw import autostart, running, uninstall
+from godraw import autostart, running, strings, uninstall, updates
 from godraw.strings import STRINGS
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,10 @@ def test_version_is_the_one_of_the_project():
         wanted = tomllib.load(file)["project"]["version"]
     assert build.version() == wanted
     assert re.fullmatch(r"\d+\.\d+\.\d+", build.version())
+    # Which GoDraw knows too, to tell whether a release is newer (F26).
+    import godraw
+
+    assert godraw.__version__ == wanted
 
 
 def test_icon_has_the_logo_at_every_size(app, tmp_path):
@@ -139,6 +143,8 @@ def test_installer_knows_the_names_that_godraw_uses():
     assert defined("Name") == STRINGS["app.name"] == "GoDraw"
     # What GoDraw tells the uninstaller when it starts it.
     assert "{param:records}" in ISS and "Records = 'discard'" in ISS
+    # What GoDraw tells the installer when it updates itself.
+    assert ISS.count("{param:update}") == 1 and "/update=1" in updates.UPDATE
     # What lets GoDraw.exe only move the records, instead of starting.
     assert ISS.count(f"'{uninstall.DISCARD}'") == 1
     # Like the ID that GoDraw gives itself, so that the taskbar groups them.
@@ -147,7 +153,8 @@ def test_installer_knows_the_names_that_godraw_uses():
 
 def test_installer_is_for_the_user_beside_the_records():
     assert setting("PrivilegesRequired") == "lowest"
-    assert setting("DefaultDirName") == r"{localappdata}\GoDraw\app"
+    assert setting("DefaultDirName") == "{#DefaultDir}"
+    assert defined("DefaultDir") == r"{localappdata}\GoDraw\app"
     assert setting("DisableDirPage") == "no"
     assert setting("UsePreviousAppDir") == "yes"
 
@@ -201,7 +208,18 @@ def test_compiler_is_where_its_installer_puts_it_for_the_user(monkeypatch, tmp_p
 def test_shortcuts_are_only_made_if_chosen():
     section = ISS.split("[Icons]")[1].split("\n[")[0]
     lines = [line for line in section.splitlines() if line.startswith("Name:")]
-    assert [line.rsplit("; ", 1)[1] for line in lines] == ["Tasks: startmenu", "Tasks: desktop"]
+    # And not again by a GoDraw that updates itself: the user may have
+    # removed them.
+    assert [line.split("; ", 3)[3] for line in lines] == [
+        "Tasks: startmenu; Check: not Updating",
+        "Tasks: desktop; Check: not Updating",
+    ]
+    # Where they are, unless the tests say otherwise.
+    assert [line.split("; ")[0] for line in lines] == [
+        r'Name: "{#Programs}\{#Name}"',
+        r'Name: "{autodesktop}\{#Name}"',
+    ]
+    assert defined("Programs") == "{autoprograms}"
     assert re.search(r'^Name: "desktop";.*Flags: unchecked$', ISS, re.MULTILINE)
     # The one in the Start menu is chosen at first.
     assert re.search(r'^Name: "startmenu"; Description: "[^"]*"$', ISS, re.MULTILINE)
@@ -209,11 +227,13 @@ def test_shortcuts_are_only_made_if_chosen():
 
 def test_godraw_starts_after_installing_only_if_the_user_chooses_it():
     section = ISS.split("[Run]")[1].split("\n[")[0]
-    (line,) = [line for line in section.splitlines() if line.startswith("Filename:")]
+    line, update = [line for line in section.splitlines() if line.startswith("Filename:")]
     flags = line.split("; Flags: ")[1].split()
     # A box at the end, and nothing when it installs silently, like for the
     # tests, where GoDraw would otherwise start with the real records.
     assert {"postinstall", "skipifsilent"} <= set(flags)
+    # A GoDraw that updates itself is opened again, without a box.
+    assert update == r'Filename: "{app}\GoDraw.exe"; Flags: nowait; Check: Updating'
 
 
 @pytest.fixture
@@ -246,6 +266,10 @@ def test_installer_is_only_built_after_godraw_was(app, tmp_path, monkeypatch, co
     monkeypatch.setenv("GODRAW_ISCC", str(iscc))
     commands.codes = codes
     out = tmp_path / "out"
+    # What ISCC would write, or an older one.
+    setup = out / updates.installer_name(build.version())
+    setup.parent.mkdir()
+    setup.write_bytes(b"installer")
     assert build.main(["build.py", str(out)]) == (1 if 1 in codes else 0)
     # Otherwise it would pack what an earlier build left there.
     built = codes[0] == 0
@@ -254,6 +278,32 @@ def test_installer_is_only_built_after_godraw_was(app, tmp_path, monkeypatch, co
     assert (out / "GoDraw.ico").is_file()
     # Only into what was built.
     assert (out / "dist" / "GoDraw" / "LICENSE").is_file() == built
+    # With what the installer of a release is checked against (F26).
+    assert (setup.with_name(setup.name + ".sha256")).is_file() == (codes == [0, 0])
+
+
+def test_readmes_say_what_godraw_uses_the_network_for():
+    # In each, with the names that the switch and the button have there.
+    for readme, language in (("README.md", "en"), ("README.zh-CN.md", "zh_CN")):
+        text = " ".join((PROJECT / readme).read_text(encoding="utf-8").split())
+        texts = strings.load(language)
+        assert "api.github.com" in text, readme
+        for name in ("general.update_auto", "general.update_check", "page.general"):
+            assert texts[name] in text, (readme, name)
+        # And where the installer of a newer version comes from, once the
+        # user wants it.
+        site = "(github.com)" if language == "en" else "（github.com）"
+        assert texts["general.update_button"] in text and site in text
+        # Not what was true before it looked for updates (F26).
+        assert "sends nothing over the network" not in text
+        assert "也不联网" not in text
+
+
+def test_installer_has_the_name_that_godraw_looks_for_in_a_release():
+    # With the version as the script of the installer writes it.
+    name = updates.installer_name("{#Version}")
+    assert name.endswith(".exe")
+    assert f"OutputBaseFilename={name.removesuffix('.exe')}\n" in ISS
 
 
 LICENSES = PROJECT / "licenses"
@@ -323,3 +373,15 @@ def test_font_as_given_is_kept_but_not_installed():
     assert "`font-sources`" in readme
     # Only what is in the package of GoDraw is installed.
     assert not given.is_relative_to(PROJECT / "src")
+
+
+def test_checksum_says_what_the_installer_is(tmp_path):
+    setup = tmp_path / "GoDraw-Setup-1.2.3.exe"
+    setup.write_bytes(b"installer")
+    build.write_checksum(setup)
+    text = (tmp_path / "GoDraw-Setup-1.2.3.exe.sha256").read_bytes()
+    # As sha256sum writes it, so that it can check the file.
+    import hashlib
+
+    digest = hashlib.sha256(b"installer").hexdigest()
+    assert text == f"{digest}  GoDraw-Setup-1.2.3.exe\n".encode()

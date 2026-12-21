@@ -3,13 +3,14 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt
-from PySide6.QtGui import QAction, QColor, QShowEvent
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QShowEvent
 
+import godraw
 from godraw.autostart import Autostart
 from godraw import strings
 from godraw.backup import Backups
-from godraw.buttons import Button
+from godraw.buttons import AccentButton, Button
 from godraw.clicks import ClickFilter
 from godraw.controls import ErrorBar, ScrollPage, Switch, setting_card
 from godraw.days import START_HOURS
@@ -20,10 +21,16 @@ from godraw.question import ask
 from godraw.settings import STYLES, Settings
 from godraw.strings import STRINGS
 from godraw.theme import HINT_TEXT
+from godraw.updates import Updates, notes
 
 
 def _bar(name: str) -> ErrorBar:
     return ErrorBar(STRINGS[f"general.{name}"], STRINGS[f"general.{name}_hint"])
+
+
+def open_page(url: str) -> None:
+    """Show a page in the browser of the user."""
+    QDesktopServices.openUrl(QUrl(url))
 
 
 class GeneralPage(ScrollPage):
@@ -46,8 +53,12 @@ class GeneralPage(ScrollPage):
     The user can choose another folder for the copies, and go back to the
     first one. The copy of today is then made there at once.
 
-    The last card uninstalls GoDraw, if it was installed. It asks first, and
-    then says whether the records and the settings go too.
+    A GoDraw that was installed also has two cards for updates, and a last
+    one that uninstalls it. The first says its version, or which newer one
+    there is, and has a button that asks GitHub. Below it, the notes of a
+    newer version can be opened, and it is said if GitHub could not be
+    asked. The second has a switch for looking by itself. The last card asks
+    first, and then says whether the records and the settings go too.
     """
 
     def __init__(
@@ -57,6 +68,7 @@ class GeneralPage(ScrollPage):
         file_dialog: FileDialog,
         settings: Settings,
         uninstall: Callable[[bool], object] | None = None,
+        updates: Updates | None = None,
     ):
         super().__init__()
         self._settings = settings
@@ -169,6 +181,10 @@ class GeneralPage(ScrollPage):
         layout.addWidget(self.default_folder, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.backup_failed)
         layout.addWidget(self.cannot_choose)
+        self._updates = updates
+        if updates:
+            layout.addSpacing(12)
+            self._add_updates(updates)
         self._uninstall = uninstall
         if uninstall:
             self.uninstall = Button(STRINGS["general.uninstall_button"])
@@ -186,8 +202,55 @@ class GeneralPage(ScrollPage):
         settings.changed.connect(self._show_handwriting)
         self._show_handwriting()
 
+    def _add_updates(self, updates: Updates) -> None:
+        """Add the cards for updates to the page, and what belongs to the
+        first one below it."""
+        self.check_update = Button("")
+        # As wide as its longest text, so that nothing moves when it asks.
+        widths = []
+        for name in ("update_checking", "update_check"):
+            self.check_update.setText(STRINGS[f"general.{name}"])
+            widths.append(self.check_update.sizeHint().width())
+        self.check_update.setFixedWidth(max(widths))
+        self.check_update.clicked.connect(updates.check)
+        self.update_card = setting_card("general.update", "UPDATE", [self.check_update])
+        # It has no hint of its own: the version is written there.
+        self.update_card.contentLabel.show()
+        # In the place of the other button while a newer version is known.
+        self.install_update = AccentButton(STRINGS["general.update_button"])
+        self.install_update.clicked.connect(self._ask_to_update)
+        row = self.update_card.row
+        row.insertWidget(row.indexOf(self.check_update), self.install_update)
+        self.update_notes = Button(STRINGS["general.update_notes"])
+        self.update_notes.clicked.connect(self._open_notes)
+        self.update_failed = _bar("update_failed")
+        self.update_download_failed = _bar("update_download_failed")
+        self.auto_update = Switch(STRINGS["general.update_auto"])
+        self.auto_update.checkedChanged.connect(self._look_by_itself)
+        self.auto_update_card = setting_card(
+            "general.update_auto", "SYNC", [self.auto_update]
+        )
+        for part in (self.auto_update, self.auto_update.indicator):
+            part.installEventFilter(self._clicks)
+            self._clicks.switches.add(part)
+        for button in (self.check_update, self.install_update, self.update_notes):
+            button.installEventFilter(self._clicks)
+        layout = self.column
+        layout.addWidget(self.update_card)
+        layout.addWidget(self.update_notes, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.update_failed)
+        layout.addWidget(self.update_download_failed)
+        layout.addWidget(self.auto_update_card)
+        updates.changed.connect(self._show_update)
+        self._show_update()
+        self._settings.changed.connect(self._show_auto_update)
+        self._show_auto_update()
+
     def set_accent(self, accent: QColor) -> None:
         self.autostart.setCheckedIndicatorColor(accent, accent)
+        if self._updates:
+            self.auto_update.setCheckedIndicatorColor(accent, accent)
+            self.install_update.set_accent(accent)
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -299,6 +362,66 @@ class GeneralPage(ScrollPage):
     def _use(self, folder: Path | None) -> None:
         self._backups.choose(folder)
         self._show_backups()
+
+    def _show_update(self) -> None:
+        """Show what is known about a newer version, and whether GitHub is
+        being asked, or how far the download of the installer is."""
+        updates = self._updates
+        name, version = "version", godraw.__version__
+        if updates.version:
+            name, version = "newer", updates.version
+        elif updates.outcome == "current":
+            name = "current"
+        text = STRINGS[f"general.update_{name}"].format(version=version)
+        if updates.downloading:
+            text = STRINGS["general.update_downloading"]
+            done, total = updates.progress or (0, None)
+            if total:
+                text += f" {min(done * 100 // total, 100)}%"
+        self.update_card.contentLabel.setText(text)
+        # Still a button that can be used, which keeps the focus. Another
+        # click asks nothing meanwhile.
+        name = "update_checking" if updates.checking else "update_check"
+        self.check_update.setText(STRINGS[f"general.{name}"])
+        # One button takes the place of the other, and the keyboard with it.
+        shown, hidden = self.check_update, self.install_update
+        if updates.version:
+            shown, hidden = hidden, shown
+        moves = hidden.hasFocus()
+        shown.show()
+        if moves:
+            shown.setFocus()
+        hidden.hide()
+        self.update_notes.setVisible(bool(updates.version))
+        self.update_failed.setVisible(updates.outcome == "failed")
+        self.update_download_failed.setVisible(updates.download_failed)
+
+    def _ask_to_update(self) -> None:
+        updates = self._updates
+        # Nothing while one is downloaded already, which ends in the update.
+        if updates.downloading:
+            return
+        ask(
+            self.window(),
+            self._clicks,
+            STRINGS["general.update_title"].format(version=updates.version),
+            STRINGS["general.update_text"],
+            STRINGS["general.update_button"],
+            updates.download,
+            deletes=False,
+        )
+
+    def _open_notes(self) -> None:
+        if self._updates.version:
+            open_page(notes(self._updates.version))
+
+    def _show_auto_update(self) -> None:
+        # Not a change by the user, which would be saved.
+        with QSignalBlocker(self.auto_update):
+            self.auto_update.setChecked(self._settings.update_check)
+
+    def _look_by_itself(self, wanted: bool) -> None:
+        self._settings.update_check = wanted
 
     def _ask_to_uninstall(self) -> None:
         ask(

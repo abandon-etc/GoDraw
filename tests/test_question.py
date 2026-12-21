@@ -9,11 +9,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QWidget
 from shiboken6 import isValid
 
+from godraw.buttons import AccentButton
 from godraw.clicks import ClickFilter
 from godraw.controls import LookCheckBox
 from godraw.labels import BodyLabel
 from godraw.options import Options
-from godraw.question import Question, ask, tell
+from godraw.question import Question, ask, delete_style, tell
 from godraw.record_popup import RecordPopup
 from godraw.records import Record, Source
 from godraw.strings import STRINGS
@@ -498,3 +499,44 @@ def test_choice_is_not_made_until_it_is(asked):
     assert box.focusWidget() is cancel and cancel.isDefault()
     confirm.click()
     assert answers == [False]
+
+
+# A question before something that deletes nothing, such as an update.
+
+
+def test_question_that_deletes_nothing_begins_at_its_button(asked):
+    box, (confirm, cancel), times = asked(deletes=False)
+    assert (confirm.text(), cancel.text()) == ("Remove", STRINGS["options.cancel"])
+    # The button of the most important thing to do, not one that warns.
+    assert type(confirm) is AccentButton and confirm.styleSheet() != ""
+    assert delete_style(False) not in confirm.styleSheet()
+    box.activateWindow()
+    update()
+    # What the user asked for is what the Enter key does.
+    assert box.focusWidget() is confirm and confirm.isDefault()
+    assert not cancel.isDefault()
+    press(box, Qt.Key.Key_Return)
+    assert times == [True] and is_gone(box)
+    # The Escape key still only closes it.
+    box, _, times = asked(deletes=False)
+    QTest.keyClick(box, Qt.Key.Key_Escape)
+    assert times == [] and is_gone(box)
+    box, (_, cancel), times = asked(deletes=False)
+    QTest.mouseClick(cancel, LEFT)
+    assert times == [] and is_gone(box)
+
+
+def test_box_of_windows_asks_without_a_warning_if_nothing_is_deleted(window, looks):  # noqa: F811
+    looks("windows")
+    times = []
+    for deletes, icon in ((True, QMessageBox.Icon.Warning), (False, QMessageBox.Icon.Question)):
+        ask(window, ClickFilter(window), "A", "B", "C", lambda: times.append(True), deletes=deletes)
+        update()
+        (box,) = window.findChildren(QMessageBox)
+        assert box.icon() == icon
+        confirm, cancel = box.buttons()
+        assert (confirm.text(), cancel.text()) == ("C", STRINGS["options.cancel"])
+        assert box.escapeButton() is cancel
+        assert box.defaultButton() is (cancel if deletes else confirm)
+        box.close()
+        assert is_gone(box) and times == []

@@ -2814,7 +2814,7 @@ def exporting(app, load, settings, change, sums, weeks, exporter):
     delete(widget)
 
 
-def said(page):
+def export_said(page):
     """Return which messages about exporting are shown."""
     return [name for name in EXPORT_BARS if getattr(page, name).isVisible()]
 
@@ -2839,7 +2839,7 @@ def test_page_cannot_export_without_something_that_exports(page, editable, mappe
     for widget in (page, editable, mapped):
         assert widget.export_button is None and widget.export_menu is None
         assert not widget.findChildren(MenuButton)
-        assert said(widget) == []
+        assert export_said(widget) == []
     # The title of the list stays as it was, see the tests of the heat map.
     assert not hasattr(page, "heading")
 
@@ -2926,7 +2926,7 @@ def test_kind_chosen_in_the_menu_is_exported_into_the_chosen_folder(
     assert STRINGS["records.export_select"] == "选择文件夹"
     kind = KINDS[index]
     assert exporter.calls == [(tmp_path / "mine", kind)]
-    assert said(page) == ["exported"]
+    assert export_said(page) == ["exported"]
     path = tmp_path / "mine" / f"{FILE_NAME}.{kind}"
     assert bar_texts(page.exported) == ("全部记录已导出", "保存在：" + str(path))
     assert STRINGS["records.exported"] == "全部记录已导出"
@@ -2941,7 +2941,7 @@ def test_choosing_no_folder_exports_nothing_and_says_nothing(
         export_as(exporting, kind, None)
     assert len(exporting.file_dialog.calls) == 2
     assert exporter.calls == []
-    assert said(exporting) == []
+    assert export_said(exporting) == []
     assert errors == []
 
 
@@ -2953,7 +2953,7 @@ def test_export_that_fails_is_said_until_one_works(
     exporter.error = error
     export_as(page, Kind.FILE, str(tmp_path))
     assert exporter.calls == [(tmp_path, Kind.FILE)]
-    assert said(page) == ["export_failed"]
+    assert export_said(page) == ["export_failed"]
     (bar,) = page.export_failed.findChildren(ErrorBar)
     assert not isinstance(bar, SuccessBar)
     texts = bar_texts(bar)
@@ -2962,13 +2962,13 @@ def test_export_that_fails_is_said_until_one_works(
     assert errors == []
     # Choosing no folder changes nothing.
     export_as(page, Kind.FILE, None)
-    assert said(page) == ["export_failed"]
+    assert export_said(page) == ["export_failed"]
     exporter.error = None
     export_as(page, Kind.TABLE, str(tmp_path))
-    assert said(page) == ["exported"]
+    assert export_said(page) == ["exported"]
     exporter.error = error
     export_as(page, Kind.TABLE, str(tmp_path))
-    assert said(page) == ["export_failed"]
+    assert export_said(page) == ["export_failed"]
     assert len(exporter.calls) == 3
     assert errors == []
 
@@ -2978,19 +2978,19 @@ def test_window_that_cannot_be_shown_is_said_until_it_can(
 ):
     page = exporting
     export_as(page, Kind.TABLE, OSError("no window"))
-    assert said(page) == ["cannot_choose"]
+    assert export_said(page) == ["cannot_choose"]
     texts = bar_texts(page.cannot_choose)
     assert texts == EXPORT_PROBLEMS["cannot_choose"]
     assert texts == (STRINGS["records.cannot_choose"], STRINGS["records.cannot_choose_hint"])
     assert exporter.calls == [] and errors == []
     # It could be shown, even if nothing was chosen.
     export_as(page, Kind.TABLE, None)
-    assert said(page) == []
+    assert export_said(page) == []
     export_as(page, Kind.TABLE, str(tmp_path))
     export_as(page, Kind.FILE, OSError("no window"))
-    assert said(page) == ["cannot_choose"]
+    assert export_said(page) == ["cannot_choose"]
     export_as(page, Kind.FILE, str(tmp_path))
-    assert said(page) == ["exported"]
+    assert export_said(page) == ["exported"]
     assert exporter.calls == [(tmp_path, Kind.TABLE), (tmp_path, Kind.FILE)]
 
 
@@ -3003,7 +3003,7 @@ def test_other_errors_of_exporting_are_not_hidden(exporting, exporter, tmp_path)
     exporter.error = ZeroDivisionError()
     with pytest.raises(ZeroDivisionError):
         exporting._export_to(Kind.TABLE)
-    assert said(exporting) == []
+    assert export_said(exporting) == []
 
 
 def test_messages_about_exporting_go_when_the_page_is_hidden(
@@ -3016,9 +3016,9 @@ def test_messages_about_exporting_go_when_the_page_is_hidden(
     ):
         exporter.error = error
         export_as(exporting, Kind.TABLE, answer)
-        assert said(exporting) == [message]
+        assert export_said(exporting) == [message]
         show_again(exporting)
-        assert said(exporting) == []
+        assert export_said(exporting) == []
 
 
 def test_long_path_of_the_file_can_be_broken_into_lines_anywhere(exporting, tmp_path):
@@ -3178,7 +3178,7 @@ def test_export_can_be_used_with_the_keyboard(
         press(Qt.Key.Key_Return)
         assert not menu.isVisible()
         assert exporter.calls == [(tmp_path, Kind.FILE)]
-        assert said(page) == ["exported"]
+        assert export_said(page) == ["exported"]
         # The keyboard is back where it was.
         assert window.focusWidget() is button
         # Space opens the menu too, and Escape closes it without exporting.
@@ -3261,7 +3261,7 @@ def test_main_window_gives_the_page_what_exports_and_its_window_of_windows(
         page.export_menu.actions()[1].trigger()
         assert calls == [int(window.winId())]
         assert exporter.calls == [(tmp_path, Kind.FILE)]
-        assert said(page) == ["exported"]
+        assert export_said(page) == ["exported"]
     finally:
         delete(window)
     # Without it, as before.
@@ -3288,7 +3288,7 @@ def test_export_fits_in_the_smallest_window(
         exporter.error = error
         export_as(page, Kind.TABLE, str(tmp_path / ("a" * 200)))
         name = "export_failed" if error else "exported"
-        assert said(page) == [name]
+        assert export_said(page) == [name]
         assert page.area.horizontalScrollBar().maximum() == 0
         for widget in (page.heading, page.export_button):
             page.area.ensureWidgetVisible(widget, 0, 0)

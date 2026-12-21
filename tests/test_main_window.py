@@ -1,4 +1,5 @@
 import ctypes
+import time
 from ctypes import wintypes
 from types import SimpleNamespace
 
@@ -21,7 +22,8 @@ from shiboken6 import isValid
 from sessions import Clock
 
 import godraw.main_window
-from godraw import strings
+from fake_github import Fetch
+from godraw import strings, updates
 from godraw.controls import BlockCard, LookSlider, SettingBlock, Switch
 from godraw.autostart import APPROVED_KEY, NAME, RUN_KEY, Autostart
 from godraw.backup import Backups
@@ -36,6 +38,7 @@ from godraw.session import Session
 from godraw.settings import Settings
 from godraw.strings import STRINGS
 from godraw.theme import BACKGROUND, look_events, use_dark
+from godraw.updates import Updates
 
 # Two of the same day, and one of another.
 RECORDS = [
@@ -3128,3 +3131,126 @@ def test_main_window_and_its_fields_have_the_accent_of_the_look(
     main_window.restyle()
     assert main_window.floating.blur.indicator.lightCheckedColor.name() == "#c04060"
     assert NameField().focusedBorderColor().name() == "#c04060"
+
+
+# What looks for updates (F26).
+
+
+@pytest.fixture
+def updating(app, settings, registry, backups, uninstalls, monkeypatch, tmp_path):
+    """The main window of a GoDraw 1.2.3 that was installed. GitHub would
+    tell it of 1.3.0."""
+    monkeypatch.setattr(godraw, "__version__", "1.2.3")
+    monkeypatch.setattr(updates, "POLL_MS", 5)
+    # Never among the temporary files of the user (conftest.py).
+    checker = Updates(settings, Fetch("1.3.0"), folder=tmp_path / "temporary files")
+    window = MainWindow(
+        settings,
+        lambda limit: RECORDS[:limit],
+        None,
+        Autostart("GoDraw.exe", registry),
+        backups=backups,
+        uninstall=uninstalls.append,
+        updates=checker,
+    )
+    window.checker = checker
+    yield window
+    window.close()
+    window.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def check_for_updates(window):
+    window.general.check_update.click()
+    start = time.monotonic()
+    while window.checker.checking and time.monotonic() - start < 5:
+        QTest.qWait(5)
+    assert not window.checker.checking
+
+
+def test_godraw_that_was_not_installed_has_nothing_about_updates(main_window):
+    main_window.show()
+    click(main_window, "general")
+    titles = [card.titleLabel.text() for card in main_window.general.findChildren(SettingBlock)]
+    assert STRINGS["general.update"] not in titles
+    assert STRINGS["general.update_auto"] not in titles
+
+
+@pytest.mark.parametrize("language", strings.LANGUAGES)
+def test_page_tells_of_a_newer_version_in_each_language(updating, use_language, language):
+    updating.show()
+    click(updating, "general")
+    page = updating.general
+    assert page.update_card.isVisible() and page.auto_update_card.isVisible()
+    check_for_updates(updating)
+    assert page.update_card.contentLabel.text() == "有新版本 1.3.0"
+    # The pages are made again, and still know it.
+    use_language(language)
+    updating.retranslate()
+    assert updating.general is not page
+    page = updating.general
+    newer = STRINGS["general.update_newer"].format(version="1.3.0")
+    assert page.update_card.contentLabel.text() == newer
+    assert page.update_card.titleLabel.text() == STRINGS["general.update"]
+    assert page.install_update.isVisible() and not page.check_update.isVisible()
+    assert page.install_update.text() == STRINGS["general.update_button"]
+    assert page.update_notes.isVisible()
+    assert page.update_notes.text() == STRINGS["general.update_notes"]
+    assert page.auto_update_card.titleLabel.text() == STRINGS["general.update_auto"]
+
+
+def test_updates_come_before_uninstalling_for_the_keyboard(updating, settings):
+    updating.open()
+    QApplication.processEvents()
+
+    def press(key):
+        # Like the keyboard, which the window gets first.
+        QTest.keyClick(updating.windowHandle(), key)
+        QApplication.processEvents()
+
+    click(updating, "general")
+    page = updating.general
+    check_for_updates(updating)
+    page.change_folder.setFocus()
+    press(Qt.Key.Key_Tab)
+    # The button of the newer version, which is there in place of the other.
+    assert QApplication.focusWidget() is page.install_update
+    press(Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is page.update_notes
+    press(Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is page.auto_update.indicator
+    press(Qt.Key.Key_Space)
+    assert settings.update_check is False
+    press(Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is page.uninstall
+    # Nothing else on the page takes the keyboard.
+    press(Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() is updating.navigation.widget("general")
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_window_can_be_opened_with_a_page(main_window, name):
+    main_window.showMinimized()
+    main_window.open_page(name)
+    assert main_window.isVisible() and not main_window.isMinimized()
+    assert main_window.pages.currentWidget() is getattr(main_window, name)
+    assert main_window.navigation.current == name
+    # Again, while it is open with another one.
+    other = PAGES[PAGES.index(name) - 1]
+    main_window.open_page(other)
+    assert main_window.pages.currentWidget() is getattr(main_window, other)
+    assert main_window.navigation.current == other
+
+
+def test_window_opens_as_it_is_for_a_page_that_it_does_not_have(app, settings):
+    window = MainWindow(settings, lambda limit: RECORDS[:limit])
+    try:
+        click(window, "timing")
+        window.open_page("general")
+        assert window.isVisible()
+        assert window.pages.currentWidget() is window.timing
+        assert window.navigation.current == "timing"
+    finally:
+        window.close()
+        window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

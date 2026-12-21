@@ -1,7 +1,7 @@
 """Usage: uninstall_probe.py <log> <answers> <unins000.exe> <options...>
 
 Run on a hidden desktop (hidden_desktop.py): starts the uninstaller of a
-GoDraw of the tests, and answers what it asks, in order, with a button each:
+GoDraw of the tests, or its installer, and answers what it asks, in order, with a button each:
 its ID, such as 6 for yes, or its text if the uninstaller gave it one. Prints
 the texts of each box that it answered, with that of the button for the Enter
 key first, and ends when the log of the uninstaller does.
@@ -64,15 +64,17 @@ def click(box: int, buttons: dict[str, int], answer: str) -> None:
 
 
 def stop() -> None:
-    """End an uninstaller that still waits for an answer, which would wait
-    forever on a desktop that nobody sees."""
+    """End an uninstaller or installer that still waits for an answer, which
+    would wait forever on a desktop that nobody sees."""
     for box in boxes():
         process = wintypes.DWORD()
         user32.GetWindowThreadProcessId(box, ctypes.byref(process))
-        only = "/FI", "IMAGENAME eq _unins.tmp"
-        subprocess.run(
-            ["taskkill", "/F", "/PID", str(process.value), *only], capture_output=True
-        )
+        for name in ("_unins.tmp", "GoDraw-Setup*"):
+            only = "/FI", f"IMAGENAME eq {name}"
+            subprocess.run(
+                ["taskkill", "/F", "/PID", str(process.value), *only],
+                capture_output=True,
+            )
 
 
 def main(log: Path, answers: list[str], command: list[str]) -> None:

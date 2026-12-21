@@ -341,6 +341,28 @@ class Settings(QObject):
         self._set("backup_warned", value)
 
     @property
+    def update_check(self) -> bool:
+        """Whether GoDraw looks for a newer release by itself (F26). It
+        does unless the user turned that off."""
+        return str(self._file.value("update_check", True)).lower() != "false"
+
+    @update_check.setter
+    def update_check(self, value: bool) -> None:
+        self._set("update_check", value)
+
+    @property
+    def update_notified(self) -> str:
+        """The newer version that the user was last told about, or
+        nothing."""
+        value = self._file.value("update_notified", "")
+        # A list is not text.
+        return value if isinstance(value, str) else ""
+
+    @update_notified.setter
+    def update_notified(self, value: str) -> None:
+        self._set("update_notified", value)
+
+    @property
     def bar_size(self) -> QSize | None:
         """The size the bar was given, or None if it has its default size."""
         return self._size("bar")

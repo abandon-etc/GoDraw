@@ -977,6 +977,8 @@ OTHER_CHANGES = {
     "remind_minutes": (6, 7),
     "remind_title": ("a", "b"),
     "remind_centered": (True, False),
+    "update_check": (False, True),
+    "update_notified": ("1.3.0", "1.4.0"),
 }
 
 
