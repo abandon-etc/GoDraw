@@ -1,0 +1,8 @@
+*.sh text eol=lf
+# The fonts and their licenses are kept byte for byte.
+src/godraw/fonts/* -text
+# The texts of the licenses too.
+LICENSE -text
+licenses/* -text
+# The font as it was given, which GoDraw has a modified version of.
+font-sources/* -text

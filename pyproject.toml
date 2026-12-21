@@ -1,0 +1,40 @@
+[project]
+name = "godraw"
+version = "0.1.0"
+description = "Drawing time tracker for Windows"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md", "licenses/*"]
+authors = [{ name = "abandon-etc" }]
+requires-python = ">=3.15"
+dependencies = [
+    "PySide6>=6.12",
+    "PySideSix-Frameless-Window>=0.8.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/abandon-etc/GoDraw"
+
+[project.gui-scripts]
+godraw = "godraw.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22",
+    "pytest",
+    "tzdata>=2026.6",
+]
+
+[build-system]
+# The first that knows license-files.
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+environments = ["sys_platform == 'win32'"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/godraw"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
