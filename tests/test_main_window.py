@@ -869,7 +869,8 @@ def test_window_follows_the_system_accent(main_window, set_accent, visible):
         assert page.top_when_drawing.indicator.lightCheckedColor.name() == name
         assert page.top_when_drawing.indicator.darkCheckedColor.name() == name
         timing = main_window.timing
-        switches = timing.manual, timing.automatic, timing.focus, timing.centered
+        switches = timing.manual, timing.automatic, timing.follow, timing.focus
+        switches += (timing.centered,)
         others = main_window.texts.random, main_window.general.autostart
         for switch in (*switches, *others):
             assert switch.indicator.lightCheckedColor.name() == name
@@ -1415,6 +1416,7 @@ def test_text_has_the_sizes_of_windows(main_window, dark):
         labels = getattr(main_window, name).findChildren(QLabel)
         sizes |= {w.text(): w.font().pixelSize() for w in labels if w.isVisible()}
     hints = {
+        STRINGS["timing.follow_hint"],
         STRINGS["timing.focus_hint"],
         STRINGS["programs.hint"],
         STRINGS["general.backup_folder"].format(

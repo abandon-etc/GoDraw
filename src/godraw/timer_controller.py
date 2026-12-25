@@ -176,13 +176,20 @@ class TimerController(QObject):
         self._refresh()
 
     def tick(self) -> None:
+        session = self._session
+        state, time = session.timer.state, session.auto.elapsed_ms()
         try:
-            self._session.tick()
+            session.tick()
         finally:
             # Otherwise, Qt would make up for delays with a shorter interval.
             # But this checks what the user is doing, and that must not happen
             # more often than once a second.
             self.tick_timer.start()
+            if session.timer.state != state:
+                # Manual time stopped or continued by itself, see Session.
+                # What was said about it is over, like after a click.
+                self._remove_message()
+                self._say_saved(time)
             # Manual timing is still shown if automatic timing fails.
             self._update_options()
             self._refresh()
@@ -426,9 +433,14 @@ class TimerController(QObject):
         if self._session.timer.state == State.RUNNING:
             self._session.pause()
             return
-        auto = self._session.auto
-        time = auto.elapsed_ms()
+        time = self._session.auto.elapsed_ms()
         self._session.start()
+        self._say_saved(time)
+
+    def _say_saved(self, time: int) -> None:
+        """Say that the automatic time was saved, if this much was replaced
+        by manual time that started."""
+        auto = self._session.auto
         # If saving failed, the error says so instead. And without its card,
         # it would end up in the manual one.
         saved = time and not auto.elapsed_ms() and not auto.save_error

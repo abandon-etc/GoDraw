@@ -310,6 +310,8 @@ def main() -> int:
         controller.set_timing(
             settings.manual_timing, settings.automatic_timing, settings.break_minutes
         )
+        # Without programs, nothing is drawing, and manual time would never run.
+        session.set_following(settings.manual_follows and bool(settings.programs))
         # Before the texts that the rest writes.
         apply_language()
         apply_style()

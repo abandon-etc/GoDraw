@@ -77,7 +77,8 @@ def with_unit(box: MinutesBox, unit: str = "timing.minutes") -> QWidget:
 
 class TimingPage(QWidget):
     """Turns each kind of timing and the focus mode on or off, sets their
-    times, and lists the programs for drawing.
+    times, lets manual timing follow the drawing, and lists the programs for
+    drawing.
 
     Changes are applied at once.
     """
@@ -92,6 +93,7 @@ class TimingPage(QWidget):
         # They can also be changed while automatic timing is off.
         self.idle_box = MinutesBox(STRINGS["timing.idle"], IDLE_SECONDS)
         self.break_box = MinutesBox(STRINGS["timing.break"], BREAK_MINUTES)
+        self.follow = Switch(STRINGS["timing.follow"])
         self.focus = Switch(STRINGS["timing.focus"])
         self.remind_box = MinutesBox(STRINGS["timing.remind"], REMIND_MINUTES)
         # What the reminder says first, and where it is.
@@ -134,6 +136,7 @@ class TimingPage(QWidget):
             ("timing.automatic", "SYNC", self.automatic),
             ("timing.idle", "PENCIL_INK", self.idle_box),
             ("timing.break", "CAFE", self.break_box),
+            ("timing.follow", "PAUSE", self.follow),
             ("timing.focus", "RINGER", self.focus),
             ("timing.remind", "HISTORY", self.remind_box),
             ("timing.remind_title", "EDIT", self.title_field),
@@ -158,8 +161,8 @@ class TimingPage(QWidget):
         width = max(unit.sizeHint().width() for unit in units)
         for unit in units:
             unit.setFixedWidth(width)
-        # Says whether it reminds now.
-        _, _, self.focus_status, _ = statuses
+        # Say what it does, or why it does nothing now.
+        _, _, self.follow_status, self.focus_status, _ = statuses
         column.addSpacing(30)
         column.addWidget(self.programs)
         column.addStretch(1)
@@ -186,6 +189,9 @@ class TimingPage(QWidget):
         self.break_box.valueChanged.connect(
             lambda value: setattr(settings, "break_minutes", value)
         )
+        self.follow.checkedChanged.connect(
+            lambda checked: setattr(settings, "manual_follows", checked)
+        )
         self.focus.checkedChanged.connect(
             lambda checked: setattr(settings, "focus_mode", checked)
         )
@@ -202,7 +208,8 @@ class TimingPage(QWidget):
         self._update()
 
     def set_accent(self, accent: QColor) -> None:
-        for switch in (self.manual, self.automatic, self.focus, self.centered):
+        switches = self.manual, self.automatic, self.follow, self.focus, self.centered
+        for switch in switches:
             switch.setCheckedIndicatorColor(accent, accent)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -218,6 +225,7 @@ class TimingPage(QWidget):
         for switch, checked in (
             (self.manual, self._settings.manual_timing),
             (self.automatic, self._settings.automatic_timing),
+            (self.follow, self._settings.manual_follows),
             (self.focus, self._settings.focus_mode),
             (self.centered, self._settings.remind_centered),
         ):
@@ -237,6 +245,11 @@ class TimingPage(QWidget):
         # Otherwise, what is being typed would be lost.
         if not self.title_field.isModified() and self.title_field.text() != title:
             self.title_field.setText(title)
+        # Without programs, nothing is drawing, and the time would never run.
+        follow_status = "timing.follow_hint"
+        if not self._settings.programs:
+            follow_status = "timing.follow_no_programs"
+        self.follow_status.setText(STRINGS[follow_status])
         # It needs what automatic timing checks.
         focus_status = "timing.focus_hint"
         if not self._settings.automatic_timing:
@@ -325,7 +338,7 @@ class TimingPage(QWidget):
     def _settle(self, shown: QWidget | None) -> None:
         self.area.widget().setMinimumHeight(0)
         controls = [self.manual.indicator, self.automatic.indicator]
-        controls += [self.idle_box, self.break_box]
+        controls += [self.idle_box, self.break_box, self.follow.indicator]
         controls += [self.focus.indicator, self.remind_box]
         controls += [self.title_field, self.centered.indicator]
         self.area.settle(shown, controls + self.programs.focus_widgets())

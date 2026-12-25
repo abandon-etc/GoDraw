@@ -3916,6 +3916,62 @@ def test_starting_manual_timing_says_that_automatic_time_was_saved(
     assert panel.auto_status.text() == saved
 
 
+def test_continuing_by_itself_says_that_automatic_time_was_saved(
+    panel, controller, clock, user, path
+):
+    panel.start_button.click()
+    clock.run(MINUTE)
+    panel.start_button.click()
+    user.drawing = True
+    controller.tick()
+    run(controller, clock, 12)
+    assert panel.auto_time.text() == "0:00:12"
+    # Now the manual time that is paused follows the drawing.
+    controller._session.set_following(True)
+    run(controller, clock, 1)
+    assert panel.start_button.text() == STRINGS["timer.pause"]
+    assert panel.auto_time.text() == "0:00:00"
+    saved = STRINGS["auto.saved"].format(time="0:00:12")
+    assert panel.auto_status.text() == saved
+    assert automatic(path) == 12 * SECOND
+    # Not if there was nothing to save.
+    user.drawing = False
+    run(controller, clock, 1)
+    assert panel.start_button.text() == STRINGS["timer.resume"]
+    panel.auto_finish_button.click()
+    assert panel.auto_status.text() != saved
+    shown = panel.auto_status.text()
+    user.drawing = True
+    run(controller, clock, 1)
+    assert panel.start_button.text() == STRINGS["timer.pause"]
+    assert panel.auto_status.text() == shown
+
+
+def test_what_was_said_about_manual_time_ends_once_it_continues_by_itself(
+    panel, controller, store, clock, user
+):
+    controller._session.set_following(True)
+    panel.start_button.click()
+    clock.run(MINUTE)
+    store.problem = "before"
+    panel.finish_button.click()
+    store.problem = None
+    failed = STRINGS["timer.failed"].format(reason="disk problem")
+    assert panel.status.text() == failed
+    # It stays while the time does.
+    run(controller, clock, 3)
+    assert panel.status.text() == failed
+    assert panel.start_button.text() == STRINGS["timer.resume"]
+    user.drawing = True
+    run(controller, clock, 1)
+    assert panel.start_button.text() == STRINGS["timer.pause"]
+    assert panel.status.text() == STRINGS["timer.running"]
+    user.drawing = False
+    run(controller, clock, 1)
+    assert panel.start_button.text() == STRINGS["timer.resume"]
+    assert panel.status.text() == STRINGS["timer.paused"]
+
+
 def test_message_of_the_automatic_card_disappears_when_it_is_turned_off(
     panel, controller, clock, user
 ):

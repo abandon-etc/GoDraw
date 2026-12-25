@@ -381,6 +381,7 @@ def test_switches_have_the_margin_of_windows(open_window, path):
     for page, name in (
         (timing, "manual"),
         (timing, "automatic"),
+        (timing, "follow"),
         (timing, "focus"),
         (timing, "centered"),
         (floating, "blur"),
@@ -428,6 +429,7 @@ def test_only_the_empty_list_says_that_nothing_is_recorded(open_window, path):
 SETTINGS = {
     "manual": "manual_timing",
     "automatic": "automatic_timing",
+    "follow": "manual_follows",
     "focus": "focus_mode",
     "centered": "remind_centered",
     "blur": "blur",
@@ -450,7 +452,8 @@ SETTINGS = {
 )
 @pytest.mark.parametrize("parts", [("label", "indicator"), ("indicator", "label")])
 @pytest.mark.parametrize(
-    "name", ["manual", "automatic", "focus", "centered", "blur", "hover_expand"]
+    "name",
+    ["manual", "automatic", "follow", "focus", "centered", "blur", "hover_expand"],
 )
 def test_only_a_click_changes_a_switch(
     open_window, path, name, parts, button, moves, changed
@@ -511,11 +514,12 @@ def test_switches_can_be_used_with_the_keyboard(open_window, path):
         assert page.centered.isChecked() == settings.remind_centered == expected
     assert shown(page) == timing(settings) == (False, False)
     assert not settings.focus_mode
-    names = [page.manual, page.automatic, page.focus, page.centered]
+    names = [page.manual, page.automatic, page.follow, page.focus, page.centered]
     names += [window.floating.blur, window.floating.hover_expand]
     assert [switch.indicator.accessibleName() for switch in names] == [
         STRINGS["timing.manual"],
         STRINGS["timing.automatic"],
+        STRINGS["timing.follow"],
         STRINGS["timing.focus"],
         STRINGS["timing.remind_centered"],
         STRINGS["settings.blur"],
@@ -524,7 +528,8 @@ def test_switches_can_be_used_with_the_keyboard(open_window, path):
 
 
 @pytest.mark.parametrize(
-    "name", ["manual", "automatic", "focus", "centered", "blur", "hover_expand"]
+    "name",
+    ["manual", "automatic", "follow", "focus", "centered", "blur", "hover_expand"],
 )
 @pytest.mark.parametrize("inactive", [False, True])
 def test_hidden_switches_do_not_react_to_keys(open_window, path, name, inactive):
@@ -992,13 +997,13 @@ def test_space_is_removed_if_the_size_or_the_list_changes(open_window, path, cha
     settings = open_settings(path, programs_content(*names))
     window = open_window(settings)
     page = window.timing
-    window.resize(720, 1300 if change == "size" else 850)
+    window.resize(720, 1300 if change == "size" else 900)
     update()
     show_message(settings, True)
     scroll_to_the_end(page)
     show_message(settings, False)
     if change == "size":
-        window.resize(720, 850)
+        window.resize(720, 900)
     else:
         settings.programs = NAMES[:1]
     assert listed(page) == NAMES[:1]
@@ -1068,7 +1073,7 @@ def test_page_only_scrolls_if_needed(open_window, path):
     update()
     settings.transparency += 1
     update()
-    window.resize(720, 850)
+    window.resize(720, 900)
     update()
     assert window.timing.area.verticalScrollBar().maximum() == 0
     # Not with less.
@@ -1208,7 +1213,8 @@ def test_quick_clicks_on_the_question_do_not_reach_the_page(
         assert shown(page) == timing(settings) == (True, True)
         assert not page.focus.isChecked() and not settings.focus_mode
         assert not page.centered.isChecked() and not settings.remind_centered
-        for switch in (page.manual, page.automatic, page.focus, page.centered):
+        switches = page.manual, page.automatic, page.follow, page.focus, page.centered
+        for switch in switches:
             assert not switch.indicator.isDown()
 
     # Later, the same place can be clicked.
@@ -1314,14 +1320,14 @@ def test_tab_goes_from_top_to_bottom(open_window, path):
         settings.programs = programs
         update()
         expected = [page.manual.indicator, page.automatic.indicator]
-        expected += [page.idle_box, page.break_box]
+        expected += [page.idle_box, page.break_box, page.follow.indicator]
         expected += [page.focus.indicator, page.remind_box]
         expected += [page.title_field, page.centered.indicator]
         expected += [page.programs.add_button]
         expected += [row.delete_button for row in page.programs.rows]
         # Also from top to bottom on the page.
         content = page.area.widget()
-        tops = [geometry(widget, content).top() for widget in expected[:9]]
+        tops = [geometry(widget, content).top() for widget in expected[:10]]
         assert tops == sorted(set(tops))
         expected[0].setFocus()
         for widget in expected[1:]:
@@ -1786,6 +1792,77 @@ def test_focus_mode_is_off_at_first_and_changes_only_its_setting(open_window, pa
     assert "focus_mode=false" in path.read_text(encoding="utf-8").splitlines()
 
 
+def test_manual_timing_does_not_follow_at_first_and_its_switch_changes_only_that(
+    open_window, path
+):
+    settings = open_settings(path, lines(True, True))
+    page = open_window(settings).timing
+    switch = page.follow
+    assert not switch.isChecked() and not settings.manual_follows
+    assert switch.label.text() == STRINGS["settings.off"]
+    assert switch.isVisible()
+    # On a card with its name, like the other switches, below the times.
+    card = switch.parentWidget()
+    assert isinstance(card, SettingBlock)
+    name = "\u624b\u52a8\u8ba1\u65f6\u81ea\u52a8\u6682\u505c"
+    assert card.titleLabel.text() == STRINGS["timing.follow"] == name
+    assert card.contentLabel is page.follow_status
+    content = page.area.widget()
+    tops = [geometry(w, content).top() for w in (page.break_box, switch, page.focus)]
+    assert tops == sorted(set(tops))
+    others = timing(settings), times(settings), reminding(settings), settings.programs
+    changes = []
+    settings.changed.connect(lambda: changes.append(settings.manual_follows))
+    click(switch)
+    assert switch.isChecked() and settings.manual_follows
+    assert switch.label.text() == STRINGS["settings.on"]
+    # It is written to the file.
+    update()
+    assert "manual_follows=true" in path.read_text(encoding="utf-8").splitlines()
+    click(switch)
+    click(switch)
+    click(switch)
+    assert changes == [True, False, True, False]
+    assert not switch.isChecked()
+    assert switch.label.text() == STRINGS["settings.off"]
+    now = timing(settings), times(settings), reminding(settings), settings.programs
+    assert now == others
+    assert shown(page) == (True, True)
+    update()
+    assert "manual_follows=false" in path.read_text(encoding="utf-8").splitlines()
+
+
+def test_switch_shows_whether_manual_timing_follows_and_what_that_needs(
+    open_window, path
+):
+    settings = open_settings(path, programs_content("a.exe") + "manual_follows=true\n")
+    page = open_window(settings).timing
+    assert page.follow.isChecked()
+    hint = "\u53ea\u5728\u753b\u753b\u65f6\u8ba1\u65f6"
+    assert page.follow_status.text() == STRINGS["timing.follow_hint"] == hint
+    assert page.follow_status.isVisible()
+    changes = []
+    settings.changed.connect(lambda: changes.append(settings.manual_follows))
+    # Without programs, nothing is drawing. The switch stays as it is.
+    settings.programs = ()
+    update()
+    empty = "\u540d\u5355\u4e3a\u7a7a\uff0c\u4e0d\u4f1a\u6682\u505c"
+    assert page.follow_status.text() == STRINGS["timing.follow_no_programs"] == empty
+    assert page.follow.isChecked() and settings.manual_follows
+    settings.programs = ("b.exe",)
+    update()
+    assert page.follow_status.text() == hint
+    # It does not need automatic timing, nor the focus mode.
+    settings.automatic_timing = False
+    update()
+    assert page.follow_status.text() == hint
+    # Changed elsewhere.
+    settings.manual_follows = False
+    update()
+    assert not page.follow.isChecked()
+    assert changes == [True, True, True, False]
+
+
 def test_focus_mode_follows_other_changes_without_changing_anything(open_window, path):
     settings = open_settings(path)
     page = open_window(settings).timing
@@ -1898,7 +1975,8 @@ def test_focus_mode_uses_the_accent_color(open_window, path, set_accent):
     page = open_window(open_settings(path)).timing
     for name in ("#0063b1", "#c04060"):
         set_accent(name)
-        for switch in (page.manual, page.automatic, page.focus, page.centered):
+        switches = page.manual, page.automatic, page.follow, page.focus, page.centered
+        for switch in switches:
             assert switch.indicator.lightCheckedColor.name() == name
             assert switch.indicator.darkCheckedColor.name() == name
         field = page.title_field
@@ -1919,9 +1997,10 @@ def test_cards_of_the_focus_mode_look_like_the_others(open_window, path):
     cards[2:2] = [
         box.parentWidget().parentWidget() for box in (page.idle_box, page.break_box)
     ]
+    cards.insert(4, page.follow.parentWidget())
     cards.append(page.remind_box.parentWidget().parentWidget())
     cards += [page.title_field.parentWidget(), page.centered.parentWidget()]
-    assert len(set(cards)) == 8
+    assert len(set(cards)) == 9
     assert all(isinstance(card, SettingBlock) for card in cards)
     areas = [geometry(card, content) for card in cards]
     # The same size, below each other with the same space, above the programs.

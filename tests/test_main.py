@@ -2133,6 +2133,35 @@ def write_settings(path, **settings):
     path.with_name("settings.ini").write_text("\n".join(["[General]", *lines]))
 
 
+@pytest.mark.parametrize(
+    "programs, states",
+    [
+        ("('a.exe',)", ["off RUNNING", "still RUNNING", "stopped PAUSED", "again RUNNING"]),
+        # The fake detection does not look at the programs. But without any,
+        # the real one finds no drawing, and the time would never run.
+        ("()", ["off RUNNING", "still RUNNING", "stopped RUNNING", "again RUNNING"]),
+    ],
+)
+def test_manual_time_follows_the_drawing_once_that_is_turned_on(
+    run_script, path, programs, states
+):
+    action = (
+        "drawing = [True]; entry.is_drawing = lambda *args: drawing[0]\n        "
+        f"entry.settings.programs = {programs}\n        "
+        "say = lambda name: print(name, entry.controller._session.timer.state.name)\n"
+        # Manual timing is already running.
+        "        "
+        + at(1500, "say('off')", "drawing[0] = False")
+        + at(3000, "say('still')", "entry.settings.manual_follows = True")
+        + at(4500, "say('stopped')", "drawing[0] = True")
+        + at(6000, "say('again')", EXIT)
+    )
+    lines = run_script(SCRIPT.format(action=action)).splitlines()
+    assert [line for line in lines if line.split()[0] in "off still stopped again"] == states
+    saved = path.with_name("settings.ini").read_text().splitlines()
+    assert "manual_follows=true" in saved
+
+
 def test_automatic_timing_that_is_off_is_never_checked(run_script, path):
     write_settings(path, automatic_timing="false")
     action = COUNT_CHECKS + (

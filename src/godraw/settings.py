@@ -274,6 +274,15 @@ class Settings(QObject):
         self._set("break_minutes", value)
 
     @property
+    def manual_follows(self) -> bool:
+        """Whether manual timing stops and continues with the drawing."""
+        return str(self._file.value("manual_follows", False)).lower() == "true"
+
+    @manual_follows.setter
+    def manual_follows(self, value: bool) -> None:
+        self._set("manual_follows", value)
+
+    @property
     def focus_mode(self) -> bool:
         """Whether to remind the user who has not been drawing for a while."""
         return str(self._file.value("focus_mode", False)).lower() == "true"

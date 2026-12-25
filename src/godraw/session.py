@@ -39,6 +39,8 @@ MAX_UNSAVED = 10
 # another program uses the file, each can take 1.5 seconds, and Windows may end
 # the app if a shutdown has to wait for 5 seconds.
 MAX_ERROR_SECONDS = 1
+# The states of manual time that can follow the drawing.
+FOLLOWING = State.RUNNING, State.PAUSED
 
 
 class UnsavedSessionError(RuntimeError):
@@ -64,6 +66,14 @@ class Session:
     out whether there is drawing, there is none. Both kinds of timing can be
     turned off with set_timing().
 
+    Manual timing can follow the drawing, see set_following(). Then it stops
+    by itself while there is none, so the time until the check that found
+    none counts, like automatic time. And all manual time that is paused
+    continues by itself with drawing, also what the user paused, and what was
+    left from before. So while there is such time, nothing is recorded
+    automatically. A long break does not end it. Only time that was finished
+    or reset does not start again.
+
     The reminder gets both kinds of timing as drawing. It only works while
     automatic timing is on, because nothing is checked otherwise.
     """
@@ -79,6 +89,8 @@ class Session:
         self._is_drawing = is_drawing
         # Only changed by set_timing().
         self.manual = self.automatic = True
+        # Only changed by set_following().
+        self.following = False
         self._times = WeekTimes(store, clock)
         self.auto = AutoRecorder(store, clock, self._times.set_session)
         self.reminder = Reminder(clock)
@@ -108,30 +120,48 @@ class Session:
         if not self.manual and self.timer.state == State.RUNNING:
             # This failed when it was turned off.
             self.timer.pause()
+        # First, so that the file is written only once.
+        drawing = self._check()
+        if self._follows():
+            if drawing:
+                if self.timer.state == State.PAUSED:
+                    # Like the user would. It has no new time to save yet.
+                    self._start()
+            elif self.timer.snapshot():
+                # Not before it has any time: without it, it would not be
+                # paused, and would never continue.
+                self.timer.pause()
         running = self.timer.state == State.RUNNING
         if running and self._ticks < SAVE_EVERY and not self.save_error:
             self.timer.update()
         else:
             self.save()
-        drawing = self._check()
-        self.auto.tick(drawing, self.timer.label)
+        # It could have changed during the check.
+        self.auto.tick(drawing and self._can_record(), self.timer.label)
         self.reminder.tick(drawing or self.timer.state == State.RUNNING)
 
     def _check(self) -> bool:
-        """Return whether there is drawing to record now."""
-        if not self._can_record():
+        """Return whether there is drawing now, if a timer needs to know.
+
+        Otherwise, nothing is checked, and there is none.
+        """
+        if not (self._can_record() or self._follows()):
             return False
         try:
-            drawing = self._is_drawing()
+            return self._is_drawing()
         except Exception:
             # This is not shown or saved anywhere, because it could contain
             # the name of the program in front.
             return False
-        # It could have changed meanwhile.
-        return drawing and self._can_record()
 
     def _can_record(self) -> bool:
         return self.automatic and self.timer.state != State.RUNNING
+
+    def _follows(self) -> bool:
+        """Return whether manual time depends on drawing now: there is some
+        that is not being saved."""
+        state = self.timer.state
+        return self.following and self.manual and state in FOLLOWING
 
     @property
     def changes(self) -> int:
@@ -298,6 +328,15 @@ class Session:
         if not manual and self.timer.state == State.RUNNING:
             self.pause()
 
+    def set_following(self, enabled: bool) -> None:
+        """Let manual timing follow the drawing or not, see the class.
+
+        While it does, every tick checks whether there is drawing, also if
+        automatic timing is off, but only while there is manual time. This
+        never changes the timer itself: time that stopped stays paused.
+        """
+        self.following = enabled
+
     def set_reminder(self, enabled: bool, minutes: int) -> None:
         """Turn the reminder on or off, and change its minutes, see Reminder.
 
@@ -311,8 +350,11 @@ class Session:
 
         Automatic time is finished first, without the time since the last tick.
         """
-        if not self.manual:
-            return
+        if self.manual:
+            self._start()
+            self.save()
+
+    def _start(self) -> None:
         self.auto.pause()
         self.auto.finish()
         is_new = self.timer.state == State.IDLE
@@ -322,7 +364,6 @@ class Session:
             # file, so none of it can be left there with the previous ID. Change
             # it before the first save, which may already contain some time.
             self._session_id = new_session_id()
-        self.save()
 
     def pause(self) -> None:
         self.timer.pause()

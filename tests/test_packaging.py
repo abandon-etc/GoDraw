@@ -282,6 +282,18 @@ def test_installer_is_only_built_after_godraw_was(app, tmp_path, monkeypatch, co
     assert (setup.with_name(setup.name + ".sha256")).is_file() == (codes == [0, 0])
 
 
+def test_readmes_say_that_the_switch_of_manual_timing_also_looks_for_drawing():
+    # With the name that the switch has there, where they say what is read.
+    for readme, language, words in (
+        ("README.md", "en", "it also looks while there is manual time"),
+        ("README.zh-CN.md", "zh_CN", "也会这样判断"),
+    ):
+        text = " ".join((PROJECT / readme).read_text(encoding="utf-8").split())
+        name = strings.load(language)["timing.follow"]
+        assert name in text and words in text, readme
+        assert text.index(name) < text.index(words)
+
+
 def test_readmes_say_what_godraw_uses_the_network_for():
     # In each, with the names that the switch and the button have there.
     for readme, language in (("README.md", "en"), ("README.zh-CN.md", "zh_CN")):

@@ -691,6 +691,55 @@ def test_focus_mode_is_only_turned_on_by_valid_text(path, text, focus_mode):
     assert reminding(Settings(path)) == (focus_mode, 7)
 
 
+def test_manual_timing_does_not_follow_drawing_by_default_and_that_is_kept(
+    settings, path
+):
+    assert not settings.manual_follows
+    changes = []
+    settings.changed.connect(lambda: changes.append(settings.manual_follows))
+    settings.manual_follows = True
+    assert changes == [True]
+    settings._file.sync()
+    assert "manual_follows=true" in path.read_text().splitlines()
+    assert Settings(path).manual_follows
+    settings.manual_follows = False
+    assert not settings.manual_follows
+    settings._file.sync()
+    assert not Settings(path).manual_follows
+    # Nothing else changes.
+    assert timing(settings) == timing(Settings(path)) == (True, True, 120, 5)
+    assert reminding(settings) == reminding(Settings(path)) == (False, 5)
+
+
+def test_older_files_do_not_let_manual_timing_follow(path):
+    path.parent.mkdir()
+    path.write_text("[General]\nautomatic_timing=true\nfocus_mode=true\n")
+    assert not Settings(path).manual_follows
+
+
+@pytest.mark.parametrize(
+    ("text", "follows"),
+    [
+        ("true", True),
+        ("True", True),
+        ("false", False),
+        ("FALSE", False),
+        # It has to be turned on clearly.
+        ("tru", False),
+        ("1", False),
+        ("0", False),
+        ("", False),
+        ("true, true", False),
+        ("@Invalid()", False),
+        (INFINITE, False),
+    ],
+)
+def test_manual_timing_only_follows_after_valid_text(path, text, follows):
+    path.parent.mkdir()
+    path.write_text(f"[General]\nmanual_follows={text}\n")
+    assert Settings(path).manual_follows == follows
+
+
 def test_language_is_that_of_windows_until_the_user_chooses_one(settings, path):
     assert settings.language == ""
     # Not known.

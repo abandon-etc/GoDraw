@@ -9,6 +9,7 @@ Paint, Krita or Photoshop, and reminds you to come back when you drift off.
 - **Automatic timing** while a drawing program that you added is in front and
   you are drawing.
 - **Manual timing** with a timer that you start, pause and finish yourself.
+  It can pause by itself while you are not drawing.
 - **A small floating window** that shows the time, and stays out of the way.
 - **Records** that you can edit, add, delete and export, with statistics and a
   heat map of every day.
@@ -43,7 +44,8 @@ programs that you added, your own texts and where its windows are.
 While automatic timing is on, GoDraw looks at which program is in front and
 how long ago the keyboard or the mouse was last used, to tell whether you are
 drawing. It keeps none of this. It never records your keystrokes or the
-titles of windows.
+titles of windows. With **Auto-pause manual timing** on, it also looks while
+there is manual time that is not finished.
 
 A GoDraw that was installed with the installer looks for updates. A minute
 after it starts, and once a day while it stays open, it asks GitHub
